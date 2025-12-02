@@ -54,7 +54,7 @@ Extension working directory:
 
 | Feature | VSCode Defold | This Extension |
 |---------|---------------|----------------|
-| API Annotations | Manual sync command | ✅ Automatic |
+| API Annotations | ✅ Automatic | ✅ Automatic |
 | Annotations Source | astrochili/defold-annotations | ✅ Same |
 | Function Signatures | ✅ Yes | ✅ Yes |
 | Hover Documentation | ✅ Yes | ✅ Yes |
