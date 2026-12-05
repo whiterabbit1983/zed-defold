@@ -1,4 +1,4 @@
-name: Native helper
+name: Defold extension and optional CLI
 on:
   pull_request:
   push:
@@ -23,14 +23,14 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked -p defold-zed-helper
-      - name: Test completion with two engine versions and existing user settings
+      - name: Test manually prepared libraries with LuaLS
         if: matrix.asset == 'linux-x64'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/luals"
           curl --retry 3 -fsSL https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-x64.tar.gz | tar xz -C "$RUNNER_TEMP/luals"
-          LUALS_BIN="$RUNNER_TEMP/luals/bin/lua-language-server" DEFOLD_VERSION=1.14.1 cargo +stable test --locked -p defold-zed-helper --test lsp -- --ignored
+          LUALS_BIN="$RUNNER_TEMP/luals/bin/lua-language-server" cargo +stable test --locked -p defold-zed-helper --test lsp -- --ignored
       - run: cargo +stable build --release --locked -p defold-zed-helper
       - name: Name release binary
         shell: bash
@@ -44,7 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target wasm32-wasip1
-      - run: cargo +stable test --locked -p zed-defold
+      - name: Test engine selection and unpack official engine annotations
+        run: |
+          curl --retry 3 -fsSL https://github.com/defold/defold/releases/download/1.14.1/ref-doc.zip -o "$RUNNER_TEMP/ref-doc.zip"
+          DEFOLD_TEST_REF_DOC="$RUNNER_TEMP/ref-doc.zip" cargo +stable test --locked -p zed-defold -- --include-ignored
       - run: cargo +stable build --locked --release --target wasm32-wasip1 -p zed-defold
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -59,7 +62,7 @@ jobs:
           pattern: helper-*
           merge-multiple: true
           path: dist
-      - name: Publish versioned helpers
+      - name: Publish optional preparation binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

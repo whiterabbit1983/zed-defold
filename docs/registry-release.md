@@ -1,21 +1,17 @@
-# Registry release checklist
+# Registry release checklist: 0.2.0
 
-Defold is already in the Zed registry. Publishing an update is separate from publishing helper binaries on GitHub. Do not tag a registry candidate until the scope of filesystem access is settled.
+The extension starts LuaLS directly. A GitHub release may provide optional prepare CLI binaries for manual use. They are not required release assets for a catalog install: Zed neither downloads nor runs the CLI.
 
-## Open review item for 0.2.0
+## Access to review
 
-The native helper is the launch wrapper for LuaLS, not LuaLS itself. The current default behavior includes these reads:
+- Open the game root. The WASM extension reads `game.project` and `.defold-zed/prepared.json` via `Worktree::read_text_file`. It does not search for games above or below the worktree or discover local editor installations or API paths.
+- The default official stable API and APIs pinned by release version or engine SHA are cached in the extension work directory. No prepare step is needed for engine completion.
+- A valid schema-1 marker enables the fixed project library directory. The marker contains an engine flag, not configurable paths. If true, it selects the fixed prepared engine directory instead of the default API. An explicit Zed version or SHA takes priority.
+- Only the user invokes the optional native CLI to create the prepared files. Watch mode is also an explicit CLI choice, not a background process launched by the extension.
 
-- To select an engine, it checks Defold installation records in the user's home directory, standard installation locations, and editor build metadata. An explicit `editorPath` or `apiPath` can also point outside the worktree.
-- To support opening only a game's `scripts/` folder, it checks ancestors for `game.project`. It can then index sibling source files and `.internal/lib` archives outside the folder opened in Zed.
-- The generated index and engine cache are written in the extension's work directory. This does not resolve the question about reads outside the worktree.
+## Before submission
 
-The [publishing prerequisites](https://zed.dev/docs/extensions/publishing/prerequisites) restrict out-of-environment access and workarounds for extension API limitations. They also apply to updates. Before submitting this design, the maintainer must obtain guidance from Zed or change the implementation. A passing build or an explicit path setting is not an exemption. Zed points policy questions to [its Discussions forum](https://github.com/zed-industries/zed/discussions) in the [publishing FAQ](https://zed.dev/docs/extensions/publishing/faq#policy-discussion).
-
-## Once this is resolved
-
-1. Review the [contribution rules](https://github.com/zed-industries/extensions/blob/main/CONTRIBUTING.md) and [AI policy](https://github.com/zed-industries/extensions/blob/main/AI_POLICY.md). The human maintainer must understand the changes and write the registry PR description and review replies in their own words. Do not automate the submission or post AI-generated comments to maintainers.
-2. Test the exact candidate commit in Zed. Upgrade an existing 0.1.4 profile without deleting its settings or cache. Check the `lua-language-server` ID, user library paths, engine completions, and adding and removing a project dependency. Record the platform and any setup not exercised by the test. See [the upgrade report](upgrade-test.md).
-3. If the approved design still downloads a helper, publish the matching versioned GitHub binaries first. Check that all expected release assets are public. Test a fresh installation with no helper on PATH and no helper or API cache; a dev install alone does not test the download path.
-4. Follow [Updating an Extension](https://zed.dev/docs/extensions/publishing/updating-and-maintenance): update **only** the `extensions/defold` submodule and its version in `extensions.toml`, keep the existing HTTPS URL, and submit the update for human review. The submodule commit must be on a public branch and the version must match `extension.toml` at that commit.
-5. After the registry PR merges, verify the version served by the registry before announcing the catalog update.
+1. Review Zed's [publishing prerequisites](https://zed.dev/docs/extensions/publishing/prerequisites), [contribution rules](https://github.com/zed-industries/extensions/blob/main/CONTRIBUTING.md), and [AI policy](https://github.com/zed-industries/extensions/blob/main/AI_POLICY.md). The human maintainer must understand the changes and write the registry PR description and review replies in their own words.
+2. Test the exact candidate in a fresh profile without a helper, then upgrade a 0.1.4 profile without clearing its settings or cache. Check the server ID, user library paths, engine completions with stable and pinned APIs, and completions after manual preparation and a language server restart. Record the platform, candidate commit, installation method, and any untested cases. See the [direct server verification](direct-server-test.md) for completed tests and limitations. The [historical wrapper test](upgrade-test.md) is not evidence for this design.
+3. Follow [Updating an Extension](https://zed.dev/docs/extensions/publishing/updating-and-maintenance). Update only the `extensions/defold` submodule and its version in `extensions.toml`. Keep the existing HTTPS URL. The commit must be on a public branch and the version must match its `extension.toml`.
+4. After the registry PR merges, verify the version served by the registry before announcing the update. Publishing on GitHub alone does not update the catalog.

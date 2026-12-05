@@ -1,4 +1,4 @@
-//! Set LUALS_BIN to run against a real LuaLS. DEFOLD_VERSION selects a real API bundle.
+//! Set LUALS_BIN to run against a real LuaLS.
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -60,39 +60,20 @@ struct Client {
     messages: Receiver<Result<Value>>,
     id: u64,
     doc: Value,
+    settings: Value,
 }
 
 impl Client {
-    fn open(lua: &OsStr, root: &Path, cache: &Path, opts: Value, folder: bool) -> Result<Self> {
-        Self::open_file(lua, root, cache, opts, folder, &root.join("main.script"))
-    }
-    fn open_file(
+    fn open(
         lua: &OsStr,
         root: &Path,
-        cache: &Path,
-        opts: Value,
-        folder: bool,
-        file: &Path,
+        pin: Option<&Path>,
+        gitignore_workaround: bool,
     ) -> Result<Self> {
         let uri = file_uri(root)?;
-        let doc = json!({"uri":file_uri(file)?});
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_defold-zed-helper"));
-        if folder {
-            // Exactly the wrapper protocol used by Zed, including a user's
-            // binary.arguments replacing the extension's empty argument list.
-            cmd.env(
-                "DEFOLD_ZED_LAUNCH",
-                json!({"binary":Path::new(lua),"worktree":root,"cache":cache,"settings":opts})
-                    .to_string(),
-            )
-            .arg("--loglevel=warn");
-        } else {
-            cmd.env_remove("DEFOLD_ZED_LAUNCH")
-                .arg(lua)
-                .arg(root)
-                .arg(cache)
-                .arg(opts.to_string());
-        }
+        let doc = json!({"uri":file_uri(&root.join("main.script"))?});
+        let mut cmd = Command::new(lua);
+        cmd.current_dir(root).arg("--loglevel=warn");
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
@@ -109,12 +90,22 @@ impl Client {
             stdin,
             messages,
             id: 0,
+            settings: json!({"Lua":{"runtime":{"version":"Lua 5.1","special":{"include":"require"}}, "workspace":{"checkThirdParty":false,"ignoreDir":[".git",".internal",".defold",".defold-zed/cache","build"],"library":[".defold-zed/library",".defold-zed/engine"]}, "semantic":{"enable":true}, "hover":{"enable":true}, "completion":{"enable":true}}, "files.associations":{"*.script":"lua","*.gui_script":"lua","*.render_script":"lua"}}),
             doc,
         };
-        let mut init = json!({"processId":std::process::id(), "rootUri":uri, "capabilities":{}});
-        if folder {
-            init["workspaceFolders"] = json!([{"uri":uri,"name":"Smoke"}]);
+        // Leave LuaLS's default (true) alone unless the user explicitly opts out.
+        if gitignore_workaround {
+            client.settings["Lua"]["workspace"]["useGitIgnore"] = json!(false);
         }
+        if let Some(pin) = pin {
+            let workspace = &mut client.settings["Lua"]["workspace"];
+            workspace["ignoreDir"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(".defold-zed/engine"));
+            workspace["library"] = json!([".defold-zed/library", pin]);
+        }
+        let init = json!({"processId":std::process::id(), "rootUri":uri, "workspaceFolders":[{"uri":uri,"name":"Game"}], "capabilities":{"workspace":{"configuration":true}}});
         client.request("initialize", init)?;
         client.notify("initialized", json!({}))?;
         client.notify(
@@ -147,7 +138,25 @@ impl Client {
                 .with_context(|| format!("waiting for {method}"))?
                 .with_context(|| format!("reading reply to {method}"))?;
             if msg.get("method").is_some() && msg.get("id").is_some() {
-                self.send(json!({"id":msg["id"],"result":null}))?;
+                let result = if msg["method"] == "workspace/configuration" {
+                    Value::Array(
+                        msg["params"]["items"]
+                            .as_array()
+                            .context("missing items")?
+                            .iter()
+                            .map(|item| {
+                                let key = item["section"].as_str().unwrap_or("");
+                                if let Some(value) = self.settings.get(key) {
+                                    return value.clone();
+                                }
+                                key.split('.').fold(&self.settings, |v, k| &v[k]).clone()
+                            })
+                            .collect(),
+                    )
+                } else {
+                    Value::Null
+                };
+                self.send(json!({"id":msg["id"],"result":result}))?;
             } else if msg["id"].as_u64() == Some(self.id) {
                 ensure!(msg.get("error").is_none(), "{method}: {}", msg["error"]);
                 return Ok(msg["result"].clone());
@@ -189,12 +198,12 @@ impl Client {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait()? {
-                ensure!(status.success(), "helper exited: {status}");
+                ensure!(status.success(), "LuaLS exited: {status}");
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(50));
         }
-        bail!("helper did not exit after shutdown")
+        bail!("LuaLS did not exit after shutdown")
     }
 }
 
@@ -206,124 +215,92 @@ impl Drop for Client {
     }
 }
 
-#[test]
-#[ignore = "requires LUALS_BIN pointing to a real LuaLS"]
-fn ambiguous_worktree_keeps_ordinary_lua_without_fetching_an_engine() -> Result<()> {
-    let lua = env::var_os("LUALS_BIN").context("set LUALS_BIN")?;
-    let tmp = tempfile::tempdir()?;
-    let root = dunce::canonicalize(tmp.path())?;
-    let cache = root.join("cache");
-    for sub in ["one", "two"] {
-        fs::create_dir(root.join(sub))?;
-        fs::write(root.join(sub).join("game.project"), "[project]\n")?;
-        fs::write(root.join(sub).join("foo.script_api"), "- name: my_native\n  type: table\n  members:\n  - name: test_call\n    type: function\n")?;
+struct Watch(Child);
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
+}
+fn prepare(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_defold-zed-helper"));
+    cmd.current_dir(root).arg("prepare");
+    cmd
+}
+fn seed_engine(root: &Path, version: &str, name: &str) -> Result<()> {
+    let dir = root.join(".defold-zed/cache/engine").join(version);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(".complete"), "")?;
     fs::write(
-        root.join("local.lua"),
-        "go = {}\nfunction go.local_only() end\n",
+        dir.join(name),
+        "---@meta\ngo = {}\nfunction go.get_position() end\n",
     )?;
-    let mut client = Client::open(&lua, &root, &cache, json!({"version":"invalid"}), true)?;
-    client.expect(0, "local_only", true)?;
-    client.expect(1, "test_call", false)?;
-    client.close()?;
+    Ok(())
+}
+#[test]
+fn prepare_selects_only_the_named_project_and_retires_old_outputs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    fs::write(root.join("game.project"), "")?;
+    let sub = root.join("sub");
+    fs::create_dir(&sub)?;
+    ensure!(!prepare(&sub).status()?.success());
+    ensure!(!root.join(".defold-zed").exists());
+    let engine = root.join(".defold-zed/engine");
+    for (v, name) in [("1.2.3", "old.lua"), ("1.2.4", "new.lua")] {
+        seed_engine(root, v, name)?;
+        ensure!(prepare(&sub)
+            .args(["--version", v, "--project"])
+            .arg(root.join("game.project"))
+            .status()?
+            .success());
+        ensure!(engine.join(name).is_file());
+    }
+    ensure!(!engine.join("old.lua").exists());
+    fs::write(engine.join("mine.lua"), "keep")?;
+    let rc = "// Existing settings\n{\"workspace\": {\"library\":[\"other\"]}}\n";
+    fs::write(root.join(".luarc.jsonc"), rc)?;
+    let run = prepare(root).output()?;
+    ensure!(run.status.success());
+    ensure!(String::from_utf8_lossy(&run.stderr)
+        .contains("lsp.lua-language-server.settings.Lua.workspace.library"));
+    ensure!(fs::read_to_string(root.join(".luarc.jsonc"))? == rc);
+    ensure!(!engine.join("new.lua").exists());
+    ensure!(fs::read_to_string(engine.join("mine.lua"))? == "keep");
     ensure!(
-        !cache.exists(),
-        "ambiguous worktree must not initialize a Defold cache"
+        serde_json::from_slice::<Value>(&fs::read(root.join(".defold-zed/prepared.json"))?)?
+            == json!({"schema":1,"engine":false})
     );
     Ok(())
 }
-
 #[test]
 #[ignore = "requires LUALS_BIN pointing to a real LuaLS"]
-fn worktree_above_and_below_project_and_user_libraries() -> Result<()> {
-    let lua = env::var_os("LUALS_BIN").context("set LUALS_BIN")?;
-    let tmp = tempfile::tempdir()?;
-    let base = dunce::canonicalize(tmp.path())?;
-    let outer = base.join("workspace");
-    let game = outer.join("games/demo");
-    let scripts = game.join("scripts");
-    let file = scripts.join("main.script");
-    let cache = base.join("cache");
-    let engine = base.join("engine");
-    let user = base.join("user");
-    let local = base.join("local");
-    for p in [&scripts, &engine, &user, &local] {
-        fs::create_dir_all(p)?;
-    }
-    fs::write(game.join("game.project"), "[project]\n")?;
-    fs::write(&file, TEXT)?;
-    fs::write(
-        engine.join("go.lua"),
-        "---@meta\ngo = {}\nfunction go.get_position() end\n",
-    )?;
-    fs::write(
-        game.join("native.script_api"),
-        "- name: my_native\n  type: table\n  members:\n  - name: test_call\n    type: function\n",
-    )?;
-    fs::write(
-        user.join("user.lua"),
-        "---@meta\nfunction my_native.from_user() end\n",
-    )?;
-    fs::write(
-        local.join("local.lua"),
-        "---@meta\nfunction my_native.from_rc() end\n",
-    )?;
-    fs::write(
-        game.join("sibling.lua"),
-        "function my_native.from_sibling() end\n",
-    )?;
-    for wt in [&outer, &scripts] {
-        fs::write(
-            wt.join(".luarc.jsonc"),
-            format!(
-                "// LuaLS library from an existing workspace\n{}",
-                json!({"workspace.library":[local]})
-            ),
-        )?;
-        let mut client = Client::open_file(
-            &lua,
-            wt,
-            &cache,
-            json!({"apiPath":engine,"luaSettings":{"Lua":{"workspace":{"library":[user]}}}}),
-            true,
-            &file,
-        )?;
-        for (line, label) in [
-            (0, "get_position"),
-            (1, "test_call"),
-            (1, "from_user"),
-            (1, "from_rc"),
-            (1, "from_sibling"),
-        ] {
-            client
-                .expect(line, label, true)
-                .with_context(|| format!("worktree {}", wt.display()))?;
-        }
-        client.close()?;
-    }
-    Ok(())
+fn completion_and_live_removal() -> Result<()> {
+    live_round_trip(false)
 }
 
 #[test]
 #[ignore = "requires LUALS_BIN pointing to a real LuaLS"]
-fn completion_and_live_removal() -> Result<()> {
+fn live_updates_with_user_gitignore_workaround() -> Result<()> {
+    live_round_trip(true)
+}
+
+fn live_round_trip(gitignore_workaround: bool) -> Result<()> {
     let lua = env::var_os("LUALS_BIN").context("set LUALS_BIN to an absolute executable")?;
     let tmp = tempfile::tempdir()?;
-    // Match real workspace URIs even when the OS temp directory is a symlink.
-    #[cfg(unix)]
-    let base = tmp.path().canonicalize()?;
-    #[cfg(not(unix))]
-    let base = tmp.path();
-    let root = base.join("game");
-    let api = base.join("api");
-    let cache = base.join("cache");
+    let root = dunce::canonicalize(tmp.path())?;
+    fs::create_dir(root.join(".git"))?;
+    // A user who ignores the whole directory can explicitly disable LuaLS's
+    // useGitIgnore. Other projects do not need this workaround.
+    let rules = if gitignore_workaround {
+        ".defold-zed/\n"
+    } else {
+        "build/\n"
+    };
+    fs::write(root.join(".gitignore"), rules)?;
     let libs = root.join(".internal/lib");
     fs::create_dir_all(&libs)?;
-    fs::create_dir(&api)?;
-    fs::write(
-        api.join("go.lua"),
-        "---@meta\ngo = {}\nfunction go.get_position() end\n",
-    )?;
+    seed_engine(&root, "1.2.3", "go.lua")?;
     let url = "https://example.invalid/library.zip";
     fs::write(
         root.join("game.project"),
@@ -339,14 +316,28 @@ fn completion_and_live_removal() -> Result<()> {
     )?;
     zip.finish()?;
     fs::write(root.join("main.script"), TEXT)?;
-    let local = json!({"apiPath":api});
-    let (opts, older) = match env::var("DEFOLD_VERSION").ok().filter(|s| !s.is_empty()) {
-        Some(v) => (json!({"version":v}), json!({"version":"1.13.1"})),
-        None => (local.clone(), local),
-    };
-    let mut first = Client::open(&lua, &root, &cache, opts, true)?;
+    let _watch = Watch(
+        prepare(&root)
+            .args(["--watch", "--version", "1.2.3"])
+            .spawn()?,
+    );
+    let start = Instant::now();
+    while !root.join(".defold-zed/prepared.json").exists() {
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "prepare did not finish"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    // A non-library sibling must stay invisible despite being in the workspace.
+    fs::write(
+        root.join(".defold-zed/cache/ignored.lua"),
+        "function go.hidden_sibling() end\n",
+    )?;
+    let mut first = Client::open(&lua, &root, None, gitignore_workaround)?;
     first.expect(0, "get_position", true)?;
     first.expect(1, "test_call", true)?;
+    first.expect(0, "hidden_sibling", false)?;
     let hover = first.request(
         "textDocument/hover",
         json!({"textDocument":first.doc,"position":{"line":1,"character":22}}),
@@ -368,21 +359,29 @@ fn completion_and_live_removal() -> Result<()> {
     });
     ensure!(found, "missing semantic token for test_call: {tokens}");
 
-    // Both projects share the engine cache, but not the index.
-    let other = base.join("other");
-    fs::create_dir(&other)?;
-    fs::write(other.join("game.project"), "[project]\n")?;
-    let mut second = Client::open(&lua, &other, &cache, older, false)?;
-    second.expect(0, "get_position", true)?;
-    second
-        .expect(1, "test_call", false)
-        .context("second project must not index the first project's library")?;
-    first.expect(1, "test_call", true)?;
-    second.close()?;
     // The dependency is gone from the manifest, but its stale ZIP remains.
     fs::write(root.join("game.project"), "[project]\n")?;
     first
         .expect(1, "test_call", false)
         .context("removed dependency still indexed after game.project changed")?;
-    first.close()
+    fs::write(
+        root.join("game.project"),
+        format!("[project]\ndependencies#0 = {url}\n"),
+    )?;
+    first
+        .expect(1, "test_call", true)
+        .context("restored dependency did not reappear in the running LuaLS")?;
+    first.close()?;
+    let official = tempfile::tempdir()?;
+    fs::write(
+        official.path().join("go.lua"),
+        "---@meta\ngo = {}\nfunction go.pinned_method() end\n",
+    )?;
+    let mut pinned = Client::open(&lua, &root, Some(official.path()), gitignore_workaround)?;
+    pinned.expect(0, "pinned_method", true)?;
+    pinned
+        .expect(0, "get_position", false)
+        .context("prepared engine leaked into pinned API")?;
+    pinned.expect(1, "test_call", true)?;
+    pinned.close()
 }

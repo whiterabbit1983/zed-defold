@@ -136,6 +136,25 @@ struct Archive {
 fn open_zip(p: &Path) -> Result<ZipArchive<File>> {
     Ok(ZipArchive::new(File::open(p)?)?)
 }
+// Windows timestamps can remain identical when Defold replaces a ZIP. Hash
+// only the central directory and trailer (names, offsets, sizes and CRCs).
+#[cfg(any(windows, test))]
+fn directory_digest(p: &Path) -> Result<String> {
+    use std::io::{Seek, SeekFrom};
+    let zip = open_zip(p)?;
+    let start = zip.central_directory_start();
+    let mut file = zip.into_inner();
+    file.seek(SeekFrom::Start(start))?;
+    let mut hash = Sha1::new();
+    io::copy(&mut file, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+fn archive_signature(p: &Path) -> Result<Value> {
+    let sig = signature(&fs::metadata(p)?);
+    #[cfg(windows)]
+    let sig = json!([sig, directory_digest(p)?]);
+    Ok(sig)
+}
 fn archive(p: &Path) -> Result<Archive> {
     let mut z = open_zip(p)?;
     let (idx, prefix) = z
@@ -231,7 +250,29 @@ struct Outputs<'a> {
     claimed: HashSet<String>,
     warnings: Vec<String>,
 }
-impl Outputs<'_> {
+impl<'a> Outputs<'a> {
+    fn load(dest: &'a Path) -> Result<Self> {
+        let manifest = dest.join(STATE);
+        let old = if let Some(m) = maybe_meta(&manifest)? {
+            ensure!(m.is_file(), "refusing non-file index");
+            let state: Value = serde_json::from_reader(File::open(&manifest)?)?;
+            ensure!(
+                state["generator"] == "defold-zed-helper",
+                "refusing unowned index"
+            );
+            serde_json::from_value(state["files"].clone())?
+        } else {
+            Manifest::new()
+        };
+        Ok(Self {
+            dest,
+            old,
+            current: Manifest::new(),
+            claimed: HashSet::new(),
+            warnings: Vec::new(),
+        })
+    }
+
     fn emit(&mut self, name: &str, mut src: Vec<Value>, read: impl FnOnce() -> Result<Vec<u8>>) {
         let api = name.ends_with(".script_api");
         let out = if api {
@@ -256,6 +297,10 @@ impl Outputs<'_> {
                 ensure!(
                     m.is_file() && prev.is_some(),
                     "refusing to replace unowned file"
+                );
+                ensure!(
+                    prev.and_then(|v| v.get(1)) == Some(&signature(m)),
+                    "preserving changed output"
                 );
                 let same = json!([src, signature(m)]);
                 if prev == Some(&same) {
@@ -306,27 +351,49 @@ impl Outputs<'_> {
             }
         }
         if self.old != self.current {
-            atomic(path, &serde_json::to_vec(&self.current)?, true)?;
+            atomic(
+                path,
+                &serde_json::to_vec(
+                    &json!({"generator":"defold-zed-helper", "files":self.current}),
+                )?,
+                path.exists(),
+            )?;
         }
         Ok(self.warnings)
     }
 }
 
+/// Publish the flat Lua library returned by engine::resolve with the same
+/// ownership checks as dependency stubs. None retires only owned outputs.
+pub fn publish_engine(source: Option<&Path>, dest: &Path) -> Result<Vec<String>> {
+    let mut out = Outputs::load(dest)?;
+    if let Some(source) = source {
+        for entry in source.read_dir()? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_file() && path.extension().is_some_and(|x| x == "lua") {
+                let name = path
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .context("non-UTF8 engine output")?;
+                out.emit(
+                    name,
+                    vec![json!(path), signature(&entry.metadata()?)],
+                    || read_file(&path),
+                );
+            }
+        }
+    }
+    out.finish(&dest.join(STATE))
+}
+
 #[derive(Default)]
 pub struct Index {
-    // LuaLS already sees files under the opened worktree, but not siblings
-    // when the user has opened only e.g. game/scripts/.
-    worktree: Option<PathBuf>,
     project: Option<(PathBuf, Value, Project)>,
     archives: HashMap<PathBuf, (Value, Archive)>,
 }
 impl Index {
-    pub fn for_worktree(worktree: &Path) -> Result<Self> {
-        Ok(Self {
-            worktree: Some(worktree.canonicalize()?),
-            ..Self::default()
-        })
-    }
     pub fn refresh(&mut self, root: &Path, dest: &Path) -> Result<Vec<String>> {
         let root = root.canonicalize()?;
         ensure!(
@@ -340,7 +407,9 @@ impl Index {
             "library destination must not contain project"
         );
         let path = root.join("game.project");
-        let sig = signature(&fs::metadata(&path)?);
+        let metadata = path.symlink_metadata()?;
+        ensure!(metadata.is_file(), "game.project must be a regular file");
+        let sig = signature(&metadata);
         if !self
             .project
             .as_ref()
@@ -350,19 +419,7 @@ impl Index {
         }
         let mut queue = VecDeque::from(self.project.as_ref().unwrap().2.deps.clone());
         let manifest = dest.join(STATE);
-        let old = if let Some(m) = maybe_meta(&manifest)? {
-            ensure!(m.is_file(), "refusing non-file index");
-            serde_json::from_reader(File::open(&manifest)?)?
-        } else {
-            Manifest::new()
-        };
-        let mut out = Outputs {
-            dest: &dest,
-            old,
-            current: Manifest::new(),
-            claimed: HashSet::new(),
-            warnings: Vec::new(),
-        };
+        let mut out = Outputs::load(&dest)?;
         let mut apis = Vec::new();
         for item in WalkDir::new(&root)
             .sort_by_file_name()
@@ -393,10 +450,9 @@ impl Index {
                 continue;
             };
             let rel = relative.replace(std::path::MAIN_SEPARATOR, "/");
-            if rel.ends_with(".lua") && self.worktree.as_deref().is_none_or(|wt| p.starts_with(wt))
-            {
+            if rel.ends_with(".lua") {
                 out.claimed.insert(rel);
-            } else if rel.ends_with(".script_api") || rel.ends_with(".lua") {
+            } else if rel.ends_with(".script_api") {
                 apis.push((rel, p.to_owned()));
             }
         }
@@ -411,7 +467,16 @@ impl Index {
             }
         }
         let mut paths = BTreeMap::<String, PathBuf>::new();
-        match fs::read_dir(root.join(".internal/lib")) {
+        let internal = root.join(".internal");
+        let archives = internal.join("lib");
+        for dir in [&internal, &archives] {
+            if let Some(meta) = maybe_meta(dir)? {
+                ensure!(meta.is_dir(), "refusing non-directory: {}", dir.display());
+            } else {
+                break;
+            }
+        }
+        match fs::read_dir(&archives) {
             Ok(dir) => {
                 for item in dir {
                     let e = item?;
@@ -445,7 +510,7 @@ impl Index {
             };
             used.insert(p.clone());
             let result = (|| -> Result<()> {
-                let sig = signature(&fs::metadata(p)?);
+                let sig = archive_signature(p)?;
                 if !self.archives.get(p).is_some_and(|(s, _)| s == &sig) {
                     self.archives.insert(p.clone(), (sig.clone(), archive(p)?));
                 }
@@ -493,6 +558,24 @@ mod tests {
         root: PathBuf,
         dest: PathBuf,
         index: Index,
+    }
+    #[cfg(unix)]
+    #[test]
+    fn refuse_linked_project_and_archive_inputs() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let mut f = Fixture::new()?;
+        let outside = tempdir()?;
+        let cache = f.root.join(".internal/lib");
+        fs::remove_dir(&cache)?;
+        symlink(outside.path(), &cache)?;
+        assert!(f.index.refresh(&f.root, &f.dest).is_err());
+        fs::remove_file(&cache)?;
+        let project = f.root.join("game.project");
+        let other = outside.path().join("game.project");
+        fs::rename(&project, &other)?;
+        symlink(&other, &project)?;
+        assert!(f.index.refresh(&f.root, &f.dest).is_err());
+        Ok(())
     }
     impl Fixture {
         fn new() -> Result<Self> {
@@ -585,7 +668,7 @@ mod tests {
             r#"[{"url":"https://unused","payload-sha1":"x"}]"#,
         )?;
         f.ok()?;
-        let state: Manifest = serde_json::from_slice(&fs::read(f.dest.join(STATE))?)?;
+        let state = Outputs::load(&f.dest)?.old;
         assert_eq!(
             state.keys().map(String::as_str).collect::<Vec<_>>(),
             [
@@ -646,8 +729,12 @@ mod tests {
         let mut f = Fixture::new()?;
         assert!(!f.refresh()?.is_empty());
         let p = f.archive(A, &[])?;
-        fs::write(p, b"bad")?;
+        fs::write(&p, b"bad")?;
         assert!(!f.refresh()?.is_empty());
+        let mut previous_digest = None;
+        let same_mtime =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        let mut size = None;
         for value in ["return 1", "return 2"] {
             f.archive(
                 A,
@@ -656,6 +743,14 @@ mod tests {
                     ("ok/init.lua", value),
                 ],
             )?;
+            let file = File::options().write(true).open(&p)?;
+            file.set_modified(same_mtime)?;
+            let len = file.metadata()?.len();
+            drop(file);
+            assert_eq!(*size.get_or_insert(len), len);
+            let digest = directory_digest(&p)?;
+            assert_ne!(previous_digest.as_ref(), Some(&digest));
+            previous_digest = Some(digest);
             f.ok()?;
             assert_eq!(f.generated("ok/init.lua")?, value);
         }
@@ -695,8 +790,10 @@ mod tests {
         )?;
         assert!(!f.refresh()?.is_empty());
         fs::write(f.dest.join("x/owned.lua"), "modified")?;
-        f.project("")?;
         assert!(!f.refresh()?.is_empty());
+        assert_eq!(f.generated("x/owned.lua")?, "modified");
+        f.project("")?;
+        f.ok()?;
         assert_eq!(f.generated("x/foreign.lua")?, "mine");
         assert_eq!(f.generated("x/owned.lua")?, "modified");
         Ok(())

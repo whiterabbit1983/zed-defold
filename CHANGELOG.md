@@ -7,11 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - Unreleased
 
-- Retain the `lua-language-server` server ID, user libraries, and the 0.1.4 hint, snippet, `include` and diagnostics defaults. A missing helper no longer prevents plain LuaLS from starting.
-- Detect the game above or below the opened directory. Do not mix multiple nested projects into one API index.
-- Select the Defold API per project using editor build metadata, a release, an engine SHA, or local annotations. Cache official APIs side by side for offline use.
-- Index exported Lua modules and native extension script APIs from the current project's fetched libraries, including transitive dependencies. Refresh the LuaLS index when dependencies change.
-- Remove the third-party annotation download. The project indexer and its YAML reader now run in a compiled Rust helper; no Python runtime or pip packages are needed.
+- Launch LuaLS directly. No native wrapper or helper download is required. Keep the 0.1.4 server ID, user libraries configured in Zed, and hint, completion, diagnostic, and `include` defaults.
+- Open the game root. WASM checks `game.project` and `.defold-zed/prepared.json` through Zed's worktree API instead of scanning the host for games, editors, or annotation paths.
+- Replace third-party engine annotations with the official stable API by default. Pin a release version or engine SHA in Zed; downloaded APIs stay in the extension work directory.
+- Add an optional manual `defold-zed-helper prepare` CLI for project libraries and an optional editor-matched or version-selected engine. A valid marker enables the fixed prepared library; its engine flag can select the prepared engine unless Zed specifies a version. Restart LuaLS after first preparation. Use `--watch` to refresh the prepared files.
 
 ## [0.1.4] - 2025-10-26
 

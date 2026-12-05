@@ -1,80 +1,57 @@
 # Defold for Zed
 
-Edit Defold `.script`, `.gui_script`, `.render_script`, and `.lua` files in Zed. The extension adds Lua syntax highlighting and uses Lua Language Server (LuaLS) for completion, signatures, and hover documentation. A native helper supplies annotations for the selected Defold engine and indexes the game's fetched libraries.
+Edit Defold `.script`, `.gui_script`, `.render_script`, and `.lua` files with Lua syntax highlighting, completion, signatures, and hover documentation. Zed starts Lua Language Server (LuaLS) directly. You do not need a helper to get engine completions such as `go.get_position`.
 
-## Installation
+## Install and open a game
 
-**Catalog:** Open Zed's Extensions view, search for **Defold**, and install or update the listed version. Check the version in the extensions list. Catalog installation does not require Rust, Git, or Python. The instructions below describe 0.2.0; if the catalog lists an older version, use a development checkout to test 0.2.0.
+In Zed's Extensions view, search for **Defold**, install it, and check the listed version. These instructions describe 0.2.0. Open the **directory containing `game.project`** as the worktree, not its parent or its `scripts/` folder. Open a `.script` file. Allow network access for the first LuaLS and engine API downloads. No runtime build tools are required.
 
-**Development checkout:** Install Zed, Git, and stable Rust with Cargo via [rustup](https://rustup.rs/). Use the native build tools required by Rust on your platform. In a terminal, run:
+For a development checkout, clone [the repository](https://github.com/whiterabbit1983/zed-defold), install stable Rust and the platform build tools, and run `rustup target add wasm32-wasip1`. In Zed, run `zed: install dev extension` and select the checkout root, not `native/`.
 
-```sh
-git clone https://github.com/whiterabbit1983/zed-defold.git
-cd zed-defold
-# Select the revision you want to test before building either component.
-rustup target add wasm32-wasip1
-cargo install --locked --path native
-```
+## Engine API and access
 
-Make sure Zed can find `defold-zed-helper` on `PATH`. Cargo normally installs it in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows). Restart Zed after changing `PATH`. In the command palette, run `zed: install dev extension` and select the repository root, not `native/`. Zed builds the extension; it does not build the native helper. After changing revisions or editing the helper, run `cargo install --locked --force --path native` and reinstall the dev extension from the same checkout.
+The WASM extension checks `game.project` and `.defold-zed/prepared.json` through Zed's `Worktree::read_text_file` API. It does not search parent folders, nested games, or installed editors. It neither downloads nor starts a host wrapper. For an unprepared game it uses the official stable Defold API by default and stores the annotations in the extension work directory.
 
-### First run and platform requirements
-
-Open a trusted game folder and allow network access for any missing downloads. The extension checks `PATH` for `lua-language-server` and `defold-zed-helper` before using its cached binaries. A helper on `PATH` takes precedence even after a catalog update; remove it from Zed's `PATH` to test a release asset. If the matching helper is not cached, the extension requests a version-specific asset from GitHub. If that fails but LuaLS is available, ordinary Lua editing still works without Defold indexing.
-
-| Host | Helper release targets | LuaLS 3.19.2 download targets |
-| --- | --- | --- |
-| macOS | x64, arm64 | x64, arm64 |
-| Linux | x64, arm64 | x64, arm64 |
-| Windows | x64, arm64 | x64, ia32 |
-
-On Windows arm64, supply `lua-language-server` on `PATH`. On Windows ia32, a locally built helper on `PATH` is needed for Defold indexing. These are binary selection rules, not a list of systems that passed a GUI test. See the [upgrade test report](docs/upgrade-test.md) for tested configurations.
-
-## Select the project's engine API
-
-Open the game directory, a subdirectory such as `scripts/`, or a parent containing one game. The helper checks the worktree and its nearest ancestors before looking for a single nested `game.project`. If the search is ambiguous or incomplete, it starts plain LuaLS and logs why. Open each game as a separate worktree in that case. The helper does not launch Defold or write to the game project.
-
-Usually no settings are needed. To choose an engine, run `zed: open project settings` and merge the example into the **opened worktree's** `.zed/settings.json`. For a default across projects, use Zed's user settings instead.
+To pin the API, merge this setting into the game's `.zed/settings.json` and restart the language server:
 
 ```json
 {
   "lsp": {
     "lua-language-server": {
       "initialization_options": {
-        "defold": { "editorPath": "/Applications/Defold.app" }
+        "defold": { "version": "1.14.1" }
       }
     }
   }
 }
 ```
 
-On macOS, point `editorPath` to the `.app` bundle. On Windows or Linux, use the executable, for example `C:/Tools/Defold/Defold.exe` or `/opt/Defold/Defold`. Relative `editorPath` and `apiPath` values resolve from the **detected game directory**, not necessarily the worktree root.
+Use a release version, a full engine SHA, or `stable`. The built-in downloader reads official `doc/*.lua` annotations. If an older archive only contains JSON documentation, use `prepare --version VERSION` below and remove the Zed version override to use the prepared engine; the extension will not silently substitute a newer API. The extension does not open paths from `editorPath` or `apiPath`. If you used one of those prototype settings, remove it to use stable, pin a version, or prepare the engine with the CLI below. Without a pin or a prepared engine, a leftover path setting produces a warning instead of silently switching you to the wrong API.
 
-The helper uses these settings in order:
+## Optional: prepare project libraries
 
-1. `"apiPath": "tools/engine-api"` uses a local directory containing `.lua` annotations. No engine API download is needed.
-2. `"version": "1.14.1"` pins a release. A full engine SHA pins a build. `"version": "stable"` explicitly selects the official stable channel and skips editor detection.
-3. Otherwise, `editorPath` selects the editor. Without an explicit path, the helper checks registered installations, standard locations, and `PATH`. If it finds different engine builds, select one explicitly. If it finds none, it logs a warning and uses stable.
+In Defold, run **Project → Fetch Libraries**. To make the fetched Lua modules and local or exported `.script_api` annotations available to LuaLS, run the CLI yourself. GitHub releases may provide optional CLI binaries. To build and install it instead, run this from the extension checkout with Rust and Cargo installed:
 
-Remove any higher-priority override (including one in user settings) before selecting a lower-priority source. An invalid selected path or version is reported rather than silently replaced. Restart the language server after changing engine settings. Downloads use Defold's official `ref-doc.zip`; older releases can provide fewer type details. Matching cached APIs work offline.
+```sh
+cargo install --locked --path native
+```
 
-### Project libraries and highlighting
+Run `defold-zed-helper prepare` from the game root, or pass the root explicitly. The command syntax is:
 
-Run **Project → Fetch Libraries** in Defold. The helper follows dependencies in `game.project`, including transitive dependencies, and reads exported folders from matching ZIPs in `.internal/lib`. It gives LuaLS the Lua modules and annotations generated from local and exported `.script_api` files. It checks for changes every four seconds; obsolete cached ZIPs are not indexed. Binary-only libraries cannot provide signatures by themselves. Supply a `.script_api` or LuaLS annotations for those symbols.
+```text
+defold-zed-helper prepare [--watch] [--project PATH] [--editor-path PATH | --version VERSION]
+```
 
-Tree-sitter highlights Lua syntax. To add semantic highlighting for symbols LuaLS recognizes, merge `"languages": { "Defold": { "semantic_tokens": "combined" } }` into Zed settings. If `.lua` files open as another language, select **Defold** in the language picker or add `"file_types": { "Defold": ["*.lua"] }` to project settings.
+The CLI writes generated files to `.defold-zed/library` and, when needed, `.defold-zed/engine` in the game. The CLI writes a marker such as `{"schema":1,"engine":false}` to `.defold-zed/prepared.json`. For a valid marker, the extension includes the fixed `.defold-zed/library` directory. It reads no paths from the marker. With `"engine":true`, it uses the fixed `.defold-zed/engine` directory instead of the default stable API. An explicit Zed version or SHA takes precedence over that prepared engine. **After the first prepare, restart the language server in Zed.** Run prepare again after fetching or removing dependencies, or leave `prepare --watch` running in a terminal. A binary-only dependency needs a `.script_api` or LuaLS annotations to supply signatures. Zed does not install, launch, or supervise the CLI. For live additions, do not exclude `.defold-zed/library` in LuaLS. If you add `.defold-zed/` to the game's root `.gitignore`, LuaLS may miss newly created files. Restart the language server after the change, or set `lsp.lua-language-server.settings.Lua.workspace.useGitIgnore` to `false` for that game and configure any required exclusions in `ignoreDir`.
 
-## Upgrading from 0.1.4 to 0.2.0
+## Upgrading from 0.1.4
 
-1. Update using the appropriate [installation method](#installation). Keep the profile, cache, and project settings. Open the project and confirm Zed's trust prompt only if you trust the folder.
-2. Most users need no settings changes. If you have multiple engine builds, [select the project's editor](#select-the-projects-engine-api). Allow network access for missing binaries and the first official API download. The extension can reuse a matching 0.1.4 LuaLS binary but does not treat the old third-party annotations as a version match.
-3. Open a `.script` file and type `go.`. Look for `get_position` and its documentation. If engine completion works but library functions are missing, fetch the libraries in Defold and wait a few seconds. No restart is needed after a fetch. Check the Defold language server log in Zed for library and engine selection errors.
+- Keep your settings and cache. The server ID is still `lua-language-server` and the language name is still `Defold`. Existing hint, completion, diagnostic, and `include`-as-`require` defaults are retained. Paths in `lsp.lua-language-server.settings.Lua.workspace.library` in Zed merge with the extension libraries. If `.luarc.json` or `.luarc.jsonc` explicitly sets `workspace.library`, LuaLS can use it instead of the merged list. Remove that key from the LuaLS file and move your paths to the Zed setting.
+- The extension looks for `lua-language-server` on `PATH` before using its cached or downloaded binary. A matching 0.1.4 LuaLS binary can be reused; the old third-party annotations are not an official engine API cache. The LuaLS 3.19.2 download targets are macOS and Linux x64/arm64, and Windows x64/ia32. On Windows arm64, supply LuaLS on `PATH`.
+- A Zed `binary.path` override selects the server executable directly: point it to LuaLS, **not** to the prepare CLI. `binary.arguments` and `binary.env` apply to LuaLS. A custom `--configpath` can affect which LuaLS settings take effect.
+- Open the game root, type `go.` in a script, and look for `get_position`. If only a dependency's symbols are missing, fetch and prepare the libraries as described above.
 
-**Existing settings:**
-
-- Keep `lsp.lua-language-server` and `languages.Defold.language_servers`. Neither public ID changed. If you tried the `defold-luals` prototype, use `lua-language-server` instead.
-- Hint, completion, and diagnostic defaults are preserved, including `include` as an alias for `require`. Explicit LuaLS settings take precedence over defaults. User library paths from Zed and the worktree's `.luarc.json` or `.luarc.jsonc` are retained alongside engine and project libraries.
-- `binary.arguments` and `binary.env` still reach LuaLS. An explicit `binary.path` bypasses the extension's launcher. To retain Defold indexing with a custom LuaLS, remove that setting and put `lua-language-server` on `PATH`. A custom `--configpath` argument can supersede the generated configuration. The upgrade does not rewrite game files or editor settings.
+Tree-sitter provides syntax highlighting. For semantic highlighting, merge `"languages": { "Defold": { "semantic_tokens": "combined" } }` into Zed settings. If a `.lua` file opens as another language, select **Defold** in the language picker or set `"file_types": { "Defold": ["*.lua"] }`.
 
 ## Optional: build tasks
 
@@ -93,27 +70,9 @@ The checkout contains [defold-snippets.json](defold-snippets.json), a collection
 
 In the command palette, run `snippets: configure snippets` and select **Defold**. Copy the contents of `defold-snippets.json` into the language's snippet file. If you already have snippets, merge the named entries instead of replacing the file. This method uses the snippet directory for your active Zed configuration without relying on the installer scripts. Open a `.script` file, type `init`, and select the snippet to insert a lifecycle function. Other prefixes include `gui_on_input`, `factory_create`, `class`, and `script_template`.
 
-## Developer checks and release order
+## Release process
 
-From the repository root, with the development prerequisites installed:
-
-```sh
-cargo test --locked -p zed-defold
-cargo test --locked -p defold-zed-helper
-cargo build --locked --release --target wasm32-wasip1 -p zed-defold
-```
-
-For the real LSP tests, set `LUALS_BIN` to the absolute path of a LuaLS executable. Run `cargo test --locked -p defold-zed-helper --test lsp -- --include-ignored`. Set `DEFOLD_VERSION=1.14.1` to exercise official release downloads instead of the local test API.
-
-Before starting this sequence, resolve the [registry release checklist's filesystem-access review item](docs/registry-release.md). The maintainer must submit the registry update and communicate with reviewers personally, in accordance with Zed's AI policy.
-
-Before tagging a catalog candidate, resolve the native helper's access outside the worktree with Zed or change the implementation. Follow the [registry release checklist](docs/registry-release.md) as well as these build checks.
-
-1. Verify the same version in `extension.toml`, `Cargo.toml`, and `native/Cargo.toml`. Check `Cargo.lock` with the locked builds above. Review `CHANGELOG.md` against the proposed release.
-2. Test an upgrade from 0.1.4 in an isolated Zed profile without deleting the cache. Record the install method, versions, and results; see the [smoke test and its limitations](docs/upgrade-test.md).
-3. When ready to release, tag the tested commit with `v` plus the manifest version (for example `v0.2.0`) and push the tag. The [release workflow](.github/workflows/native.yml) requires the native matrix and WASM job to pass. It checks the versions and all six helper assets before creating the GitHub release.
-4. Inspect the assets with `gh release view v0.2.0 --json assets` (substitute the actual tag). In a fresh profile with an empty extension cache and no helper on `PATH`, test the tagged extension. Verify the helper download and `go.get_position` completion, not just that LuaLS starts.
-5. Only after that check, submit the matching commit and version to the [Zed extension catalog](https://github.com/zed-industries/extensions). A GitHub release alone does not update the catalog. Verify catalog installation and upgrade separately when the version is available.
+See the [registry release checklist](docs/registry-release.md). The [historical upgrade report](docs/upgrade-test.md) covers an earlier wrapper design, not this implementation.
 
 ## License
 

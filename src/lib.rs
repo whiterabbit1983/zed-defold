@@ -1,9 +1,15 @@
-use std::{fs, path::Path};
+mod engine_api;
+
+use std::{collections::HashMap, path::Path};
 use zed_extension_api::{self as zed, settings::LspSettings, LanguageServerId, Result};
 
 use zed::serde_json::{json, Value};
 
-struct DefoldExtension;
+#[derive(Default)]
+struct DefoldExtension {
+    // Only official, versioned API folders inside the extension work directory.
+    engine_dirs: HashMap<String, String>,
+}
 const LUALS: &str = "3.19.2";
 
 // WASI uses /C:/... for some Windows host paths.
@@ -19,48 +25,6 @@ fn host_path(relative: &str) -> Result<String> {
             p.into_owned()
         },
     )
-}
-
-// Prefer a locally built helper for dev installs. Published builds use a
-// version-specific asset from this extension's own repository.
-fn helper(id: &LanguageServerId, tree: &zed::Worktree) -> Result<String> {
-    if let Some(binary) = tree.which("defold-zed-helper") {
-        return Ok(binary);
-    }
-    let (os, arch) = zed::current_platform();
-    let platform = match os {
-        zed::Os::Mac => "darwin",
-        zed::Os::Linux => "linux",
-        zed::Os::Windows => "windows",
-    };
-    let cpu = match arch {
-        zed::Architecture::Aarch64 => "arm64",
-        zed::Architecture::X8664 => "x64",
-        _ => return Err("Build defold-zed-helper for this architecture and add it to PATH".into()),
-    };
-    let exe = if platform == "windows" { ".exe" } else { "" };
-    let version = env!("CARGO_PKG_VERSION");
-    let asset = format!("defold-zed-helper-{platform}-{cpu}{exe}");
-    let dir = format!("native-{version}");
-    let path = format!("{dir}/{asset}");
-    if !Path::new(&path).is_file() {
-        fs::create_dir_all(&dir).map_err(|e| format!("create helper directory: {:?}", e.kind()))?;
-        let tmp = format!("{path}.download");
-        let url = format!(
-            "https://github.com/whiterabbit1983/zed-defold/releases/download/v{version}/{asset}"
-        );
-        zed::set_language_server_installation_status(
-            id,
-            &zed::LanguageServerInstallationStatus::Downloading,
-        );
-        zed::download_file(&url, &tmp, zed::DownloadedFileType::Uncompressed)
-            .map_err(|_| format!("download failed for {asset}; for a dev install, run cargo install --locked --path native and restart Zed"))?;
-        if platform != "windows" {
-            zed::make_file_executable(&tmp).map_err(|_| "cannot mark helper executable")?;
-        }
-        fs::rename(tmp, &path).map_err(|e| format!("install helper: {:?}", e.kind()))?;
-    }
-    host_path(&path)
 }
 
 fn luals(id: &LanguageServerId, tree: &zed::Worktree) -> Result<String> {
@@ -148,9 +112,93 @@ fn lua_settings(init: Option<&Value>, settings: Option<&Value>) -> Value {
     result
 }
 
+// The optional external CLI writes this marker only when the user runs it.
+// Never accept a path or a command from a project marker.
+fn preparation(text: Option<&str>) -> Option<bool> {
+    let value: Value = zed::serde_json::from_str(text?).ok()?;
+    if value.get("schema")?.as_u64()? != 1 {
+        return None;
+    }
+    value.get("engine")?.as_bool()
+}
+
+fn configuration(user: &Value, extra: &[String]) -> Value {
+    let mut result = json!({
+        "Lua": {
+            "runtime": {"version":"Lua 5.1", "special":{"include":"require"}},
+            "diagnostics": {
+                "globals": ["init","final","update","fixed_update","late_update","on_input","on_message","on_reload"],
+                "disable": ["lowercase-global","undefined-global","trailing-space"]
+            },
+            "workspace": {"checkThirdParty":false, "ignoreDir":[".git",".internal",".defold","build"]},
+            "completion": {"enable":true,"keywordSnippet":"Both","callSnippet":"Both"},
+            "hint": {"enable":true,"setType":true,"paramName":"All"},
+            "hover": {"enable":true,"viewString":true,"viewNumber":true},
+            "semantic": {"enable":true}
+        },
+        "files.associations": {"*.script":"lua","*.gui_script":"lua","*.render_script":"lua"}
+    });
+    merge(&mut result, user);
+    // LuaLS applies its worktree ignore list to file creation events. Do not
+    // exclude an active prepared library, or live additions will be missed.
+    let generated = if !extra.iter().any(|s| s == ".defold-zed/library") {
+        &[".defold-zed"][..]
+    } else if extra.iter().any(|s| s == ".defold-zed/engine") {
+        &[".defold-zed/cache"][..]
+    } else {
+        &[".defold-zed/cache", ".defold-zed/engine"][..]
+    };
+    if let Some(ignore) = result["Lua"]["workspace"]["ignoreDir"].as_array_mut() {
+        for path in generated {
+            let value = Value::String((*path).into());
+            if !ignore.contains(&value) {
+                ignore.push(value);
+            }
+        }
+    }
+    let mut libs = result
+        .pointer("/Lua/workspace/library")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for path in extra {
+        let value = Value::String(path.clone());
+        if !libs.contains(&value) {
+            libs.push(value);
+        }
+    }
+    result["Lua"]["workspace"]["library"] = Value::Array(libs);
+    result
+}
+
+#[derive(PartialEq, Debug)]
+enum Engine<'a> {
+    Official(Option<&'a str>),
+    Prepared,
+    Unavailable(&'static str),
+}
+fn select_engine(opts: &Value, prepared: Option<bool>) -> Engine<'_> {
+    match opts.get("version") {
+        Some(Value::String(v)) if v != "auto" => return Engine::Official(Some(v)),
+        None | Some(Value::String(_)) => (),
+        _ => {
+            return Engine::Unavailable(
+                "version must be a release number, an engine SHA, or stable",
+            )
+        }
+    }
+    if prepared == Some(true) {
+        return Engine::Prepared;
+    }
+    if opts.get("editorPath").is_some() || opts.get("apiPath").is_some() {
+        return Engine::Unavailable("Zed does not read editorPath or apiPath. Pin a version, run the preparation CLI manually, or configure a LuaLS library yourself.");
+    }
+    Engine::Official(None)
+}
+
 impl zed::Extension for DefoldExtension {
     fn new() -> Self {
-        Self
+        Self::default()
     }
 
     fn language_server_command(
@@ -158,39 +206,11 @@ impl zed::Extension for DefoldExtension {
         id: &LanguageServerId,
         tree: &zed::Worktree,
     ) -> Result<zed::Command> {
-        let binary = luals(id, tree)?;
-        let command = match helper(id, tree) {
-            Ok(command) => command,
-            Err(reason) => {
-                eprintln!("zed-defold: helper unavailable ({reason}); starting ordinary LuaLS");
-                return Ok(zed::Command {
-                    command: binary,
-                    args: vec![],
-                    env: Default::default(),
-                });
-            }
-        };
-        let lsp = LspSettings::for_worktree(id.as_ref(), tree)?;
-        let init = lsp.initialization_options.as_ref();
-        let mut settings = init
-            .and_then(|v| v.get("defold"))
-            .filter(|v| v.is_object())
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        settings["luaSettings"] = lua_settings(init, lsp.settings.as_ref());
+        // LuaLS itself is the only program launched by the extension.
         Ok(zed::Command {
-            command,
-            // Zed can replace the argument vector with lsp.*.binary.arguments.
-            // Keep our private launch context separate. All argv go to LuaLS.
+            command: luals(id, tree)?,
             args: vec![],
-            env: vec![(
-                "DEFOLD_ZED_LAUNCH".into(),
-                json!({
-                    "binary": binary, "worktree": tree.root_path(),
-                    "cache": host_path("defold-cache")?, "settings": settings
-                })
-                .to_string(),
-            )],
+            env: Default::default(),
         })
     }
 
@@ -200,9 +220,39 @@ impl zed::Extension for DefoldExtension {
         tree: &zed::Worktree,
     ) -> Result<Option<Value>> {
         let lsp = LspSettings::for_worktree(id.as_ref(), tree)?;
-        let normalized = lua_settings(lsp.initialization_options.as_ref(), lsp.settings.as_ref());
+        let init = lsp.initialization_options.as_ref();
+        let normalized = lua_settings(init, lsp.settings.as_ref());
         let mut settings = lsp.settings.unwrap_or_else(|| json!({}));
-        merge(&mut settings, &normalized);
+        if tree.read_text_file("game.project").is_err() {
+            merge(&mut settings, &normalized);
+            return Ok(Some(settings));
+        }
+        let marker = tree.read_text_file(".defold-zed/prepared.json").ok();
+        let prepared = preparation(marker.as_deref());
+        let mut paths = Vec::new();
+        if prepared.is_some() {
+            paths.push(".defold-zed/library".into());
+        }
+        let opts = init.and_then(|v| v.get("defold")).unwrap_or(&Value::Null);
+        match select_engine(opts, prepared) {
+            Engine::Prepared => paths.push(".defold-zed/engine".into()),
+            Engine::Unavailable(message) => eprintln!("zed-defold: {message}"),
+            Engine::Official(version) => {
+                let key = version.unwrap_or("stable");
+                if let Some(path) = self.engine_dirs.get(key) {
+                    paths.push(path.clone());
+                } else {
+                    match engine_api::library(id, version) {
+                        Ok(path) => {
+                            self.engine_dirs.insert(key.to_owned(), path.clone());
+                            paths.push(path);
+                        }
+                        Err(e) => eprintln!("zed-defold: cannot load engine API ({key}): {e}"),
+                    }
+                }
+            }
+        }
+        merge(&mut settings, &configuration(&normalized, &paths));
         Ok(Some(settings))
     }
 }
@@ -212,6 +262,50 @@ zed::register_extension!(DefoldExtension);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_marker_cannot_supply_external_paths_or_programs() {
+        assert_eq!(
+            preparation(Some(r#"{"schema":1,"engine":"/outside"}"#)),
+            None
+        );
+        assert_eq!(preparation(Some(r#"{"schema":2,"engine":true}"#)), None);
+        assert_eq!(
+            preparation(Some(r#"{"schema":1,"engine":false,"path":"/outside"}"#)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn engine_choice_never_probes_an_editor_or_a_local_directory() {
+        assert_eq!(select_engine(&json!({}), None), Engine::Official(None));
+        assert_eq!(select_engine(&json!({}), Some(true)), Engine::Prepared);
+        assert_eq!(
+            select_engine(&json!({"version":"1.14.1"}), Some(true)),
+            Engine::Official(Some("1.14.1"))
+        );
+        for k in ["editorPath", "apiPath"] {
+            assert!(matches!(
+                select_engine(&json!({k:"/outside"}), None),
+                Engine::Unavailable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn generated_libraries_extend_user_libraries_without_replacing_preferences() {
+        let user = json!({"Lua":{"hint":{"enable":false},"workspace":{"library":["user", ".defold-zed/library"]}}});
+        let config = configuration(&user, &[".defold-zed/library".into(), "engine".into()]);
+        assert_eq!(
+            config["Lua"]["workspace"]["library"],
+            json!(["user", ".defold-zed/library", "engine"])
+        );
+        assert_eq!(config["Lua"]["hint"]["enable"], false);
+        let ignored = config["Lua"]["workspace"]["ignoreDir"].as_array().unwrap();
+        assert!(ignored.contains(&json!(".defold-zed/engine")));
+        assert!(!ignored.contains(&json!(".defold-zed")));
+        assert_eq!(config["Lua"]["runtime"]["special"]["include"], "require");
+    }
 
     #[test]
     fn settings_override_init_without_losing_other_lua_options() {

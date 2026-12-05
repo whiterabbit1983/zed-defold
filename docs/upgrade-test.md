@@ -1,4 +1,6 @@
-# Defold 0.1.4 → 0.2.0 upgrade smoke test in Zed
+# Historical wrapper test: Defold 0.1.4 → pre-release 0.2.0
+
+**Historical only.** This report and its reproduction steps apply to the discarded native launch wrapper. They do not test the direct LuaLS launch or manual `prepare` CLI in the new design. Do not use these results as release evidence for the current candidate.
 
 **Result:** On Linux, Zed 1.31.0 ran the 0.2.0 checkout after 0.1.4 in the same profile. The test preserved the cache and replaced the extension package by hand. It did **not** test a catalog update, a release helper download, or a GUI upgrade on macOS or Windows.
 

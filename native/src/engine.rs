@@ -2,8 +2,8 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
-    env, fs,
+    collections::HashSet,
+    fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
@@ -67,101 +67,6 @@ fn versions(hash: &str, release: &str) -> Vec<String> {
     }
     v
 }
-fn records(dir: &Path) -> Vec<PathBuf> {
-    let Some(data) = fs::File::open(dir.join("installations.json"))
-        .ok()
-        .and_then(|f| bounded(f, 128 << 10).ok())
-    else {
-        return vec![];
-    };
-    let Ok(mut entries) = serde_json::from_slice::<Vec<Value>>(&data) else {
-        return vec![];
-    };
-    entries.sort_by(|a, b| {
-        b["lastLaunchedAt"]
-            .as_str()
-            .cmp(&a["lastLaunchedAt"].as_str())
-    });
-    entries
-        .iter()
-        .flat_map(|e| {
-            ["installPath", "launcherPath"]
-                .into_iter()
-                .filter_map(move |k| e[k].as_str().map(PathBuf::from))
-        })
-        .filter(|p| p.is_absolute())
-        .collect()
-}
-fn envpath(key: &str) -> Option<PathBuf> {
-    env::var_os(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-}
-fn installs() -> Vec<PathBuf> {
-    let mut paths: Vec<_> = ["DEFOLD_EDITOR_PATH", "DEFOLD_HOME"]
-        .into_iter()
-        .filter_map(envpath)
-        .collect();
-    let home = dirs::home_dir();
-    let mut support = vec![];
-    let mut defaults = vec![];
-    if cfg!(target_os = "macos") {
-        if let Some(h) = home {
-            support.push(h.join("Library/Application Support/Defold"));
-            defaults.push(h.join("Applications/Defold.app"))
-        }
-        defaults.push("/Applications/Defold.app".into());
-    } else if cfg!(windows) {
-        support.extend(
-            ["LOCALAPPDATA", "APPDATA"]
-                .into_iter()
-                .filter_map(envpath)
-                .map(|p| p.join("Defold")),
-        );
-        for p in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"]
-            .into_iter()
-            .filter_map(envpath)
-        {
-            defaults.extend([p.join("Defold"), p.join("Programs/Defold")])
-        }
-    } else {
-        defaults.extend([PathBuf::from("/opt/Defold"), "/opt/defold".into()]);
-        if let Some(h) = home {
-            support.extend([
-                h.join(".Defold"),
-                envpath("XDG_DATA_HOME")
-                    .unwrap_or_else(|| h.join(".local/share"))
-                    .join("Defold"),
-            ]);
-            defaults.extend([h.join("Defold"), h.join(".local/share/Defold")]);
-        }
-    }
-    for dir in support {
-        paths.extend(records(&dir))
-    }
-    if let Some(path) = env::var_os("PATH") {
-        for name in ["Defold", "defold"] {
-            for dir in env::split_paths(&path) {
-                let p = dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
-                let Ok(meta) = p.metadata() else { continue };
-                if !meta.is_file() {
-                    continue;
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o111 == 0 {
-                        continue;
-                    }
-                }
-                paths.push(p);
-                break;
-            }
-        }
-    }
-    paths.extend(defaults);
-    paths
-}
 fn installed(path: &Path) -> Vec<String> {
     let Ok(path) = path.canonicalize() else {
         return vec![];
@@ -171,11 +76,21 @@ fn installed(path: &Path) -> Vec<String> {
     } else {
         &path
     };
-    for p in [
-        base.join("config"),
-        base.join("Contents/Resources/config"),
-        base.join("../Resources/config"),
-    ] {
+    let contents = base.parent().filter(|p| {
+        base.file_name().is_some_and(|s| s == "MacOS")
+            && p.file_name().is_some_and(|s| s == "Contents")
+    });
+    let boundary = contents.unwrap_or(base);
+    let candidates = [
+        Some(base.join("config")),
+        Some(base.join("Contents/Resources/config")),
+        contents.map(|p| p.join("Resources/config")),
+    ];
+    for p in candidates.into_iter().flatten() {
+        let Ok(p) = p.canonicalize() else { continue };
+        if !p.starts_with(boundary) || !regular(&p) {
+            continue;
+        }
         let Some(config) = fs::File::open(p)
             .ok()
             .and_then(|f| bounded(f, 1 << 20).ok())
@@ -411,6 +326,11 @@ fn library(cache: &Path, versions: &[String], fetch: &Fetch) -> Result<PathBuf> 
         if cached(&dest) {
             return Ok(dest);
         }
+        ensure!(
+            dest.symlink_metadata().is_err(),
+            "refusing unowned cache entry: {}",
+            dest.display()
+        );
         let url = if sha(v) {
             format!("https://d.defold.com/archive/{v}/engine/share/ref-doc.zip")
         } else {
@@ -447,15 +367,9 @@ fn local(root: &Path, s: &str) -> PathBuf {
     root.join(p)
 }
 pub fn resolve(root: &Path, cache: &Path, settings: &Value) -> Result<PathBuf> {
-    resolve_with(root, cache, settings, &get, installs)
+    resolve_with(root, cache, settings, &get)
 }
-fn resolve_with(
-    root: &Path,
-    cache: &Path,
-    settings: &Value,
-    fetch: &Fetch,
-    discover: impl FnOnce() -> Vec<PathBuf>,
-) -> Result<PathBuf> {
+fn resolve_with(root: &Path, cache: &Path, settings: &Value, fetch: &Fetch) -> Result<PathBuf> {
     let setting = |k: &str| -> Result<Option<&str>> {
         let v = &settings[k];
         if v.is_null() {
@@ -467,56 +381,30 @@ fn resolve_with(
             )
         }
     };
-    if let Some(s) = setting("apiPath")? {
-        let path = local(root, s);
-        ensure!(
-            path.is_dir()
-                && walkdir::WalkDir::new(&path).into_iter().flatten().any(|e| e
-                    .path()
-                    .extension()
-                    .is_some_and(|x| x == "lua")
-                    && e.path().is_file()),
-            "apiPath is not a Lua library directory: {}",
-            path.display()
-        );
-        return Ok(path.canonicalize()?);
-    }
+    let version = setting("version")?;
+    let editor = setting("editorPath")?;
+    ensure!(
+        version.is_some() ^ editor.is_some(),
+        "specify either editorPath or version"
+    );
     let cache = cache.join("engine");
     fs::create_dir_all(&cache)?;
     let cache = cache.canonicalize()?;
-    let version = setting("version")?;
-    if let Some(v) = version.filter(|s| !matches!(*s, "stable" | "auto")) {
+    if let Some(editor) = editor {
+        let versions = installed(&local(root, editor));
+        ensure!(
+            !versions.is_empty(),
+            "Cannot read engine version at configured editorPath"
+        );
+        return library(&cache, &versions, fetch);
+    }
+    if let Some(v) = version.filter(|s| *s != "stable") {
         let vs = versions(v, v);
         ensure!(
             !vs.is_empty(),
             "Defold version must be a release number or a full engine SHA"
         );
         return library(&cache, &vs, fetch);
-    }
-    if version != Some("stable") {
-        let editor = setting("editorPath")?;
-        let paths = editor
-            .map(|s| vec![local(root, s)])
-            .unwrap_or_else(discover);
-        let mut candidates = HashMap::new();
-        for path in paths {
-            let vs = installed(&path);
-            if let Some(key) = vs.first() {
-                candidates.insert(key.clone(), vs);
-            }
-        }
-        ensure!(
-            candidates.len() <= 1,
-            "Multiple Defold engines found; set editorPath or version for this project"
-        );
-        if let Some(vs) = candidates.into_values().next() {
-            return library(&cache, &vs, fetch);
-        }
-        ensure!(
-            editor.is_none(),
-            "Cannot read engine version at configured editorPath"
-        );
-        eprintln!("warning: Defold editor version not found; using stable API");
     }
     let marker = cache.join("stable-version");
     let stable = (|| -> Result<_> {
@@ -530,9 +418,30 @@ fn resolve_with(
     })();
     match stable {
         Ok(p) => {
+            // Do not replace a foreign file (or a symlink) at the marker path.
+            let replace = match marker.symlink_metadata() {
+                Ok(m) => {
+                    ensure!(
+                        m.is_file() && m.len() <= 8192,
+                        "refusing unowned stable-version"
+                    );
+                    let old = fs::read_to_string(&marker)?;
+                    ensure!(
+                        (sha(&old) || tag(&old)) && cached(&cache.join(&old)),
+                        "refusing unowned stable-version"
+                    );
+                    true
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
             let mut tmp = tempfile::NamedTempFile::new_in(&cache)?;
             tmp.write_all(p.file_name().unwrap().to_str().unwrap().as_bytes())?;
-            tmp.persist(marker)?;
+            if replace {
+                tmp.persist(marker)?;
+            } else {
+                tmp.persist_noclobber(marker)?;
+            }
             Ok(p)
         }
         Err(e) => {
@@ -585,7 +494,7 @@ mod tests {
             self.0.path()
         }
         fn run(&self, s: Value, f: &Fetch) -> Result<PathBuf> {
-            resolve_with(self.root(), &self.root().join("cache"), &s, f, Vec::new)
+            resolve_with(self.root(), &self.root().join("cache"), &s, f)
         }
         fn file(&self, name: &str, data: &str) -> PathBuf {
             let p = self.root().join(name);
@@ -598,24 +507,14 @@ mod tests {
         panic!("unexpected network request")
     }
     #[test]
-    fn local_override() {
+    fn unsupported_selector() {
         let p = Project::new();
-        p.file("library/deep/api.lua", LUA);
-        assert_eq!(
-            p.run(json!({"apiPath":"library","version":"invalid"}), &no_net)
-                .unwrap(),
-            p.root().join("library").canonicalize().unwrap()
-        );
-        assert!(p
-            .run(json!({"apiPath":"missing"}), &no_net)
-            .unwrap_err()
-            .to_string()
-            .contains("apiPath"))
+        assert!(p.run(json!({"apiPath":"library"}), &no_net).is_err());
     }
     #[test]
     fn tag_cache_and_transaction() {
         let p = Project::new();
-        let setting = json!({"version":"1.13.1","editorPath":"unused"});
+        let setting = json!({"version":"1.13.1"});
         let e = p.run(setting.clone(), &|_, _| Ok(vec![0])).unwrap_err();
         assert!(e.to_string().contains("1.13.1"));
         assert_eq!(p.root().join("cache/engine").read_dir().unwrap().count(), 0);
@@ -676,38 +575,12 @@ mod tests {
             .ends_with(SHA));
     }
     #[test]
-    fn recent_install_and_ambiguity() {
+    fn missing_selector_does_not_search_or_fetch() {
         let p = Project::new();
-        let one = p.root().join("custom");
-        let two = p.root().join("another");
-        p.file("custom/config", "[build]\nversion=1.13.1");
-        p.file("another/config", "[build]\nversion=1.14.1");
-        p.file(
-            "records/installations.json",
-            &json!([{"installPath":"relative"},{"installPath":one,"lastLaunchedAt":"2025"}])
-                .to_string(),
-        );
-        let paths = records(&p.root().join("records"));
-        assert_eq!(paths.as_slice(), std::slice::from_ref(&one));
-        let cache = p.root().join("cache");
-        assert!(
-            resolve_with(p.root(), &cache, &json!({}), &|_, _| Ok(archive()), || {
-                paths
-            })
-            .unwrap()
-            .ends_with("1.13.1")
-        );
-        assert!(
-            resolve_with(p.root(), &cache, &json!({}), &no_net, || vec![one, two])
-                .unwrap_err()
-                .to_string()
-                .contains("Multiple Defold")
-        );
-        assert!(p
-            .run(json!({"editorPath":"missing"}), &no_net)
-            .unwrap_err()
-            .to_string()
-            .contains("editorPath"));
+        p.file("config", "[build]\nversion=1.13.1");
+        assert!(p.run(json!({}), &no_net).is_err());
+        assert!(!p.root().join("cache").exists());
+        assert!(p.run(json!({"editorPath":"missing"}), &no_net).is_err());
     }
     #[test]
     fn release_fallback() {
@@ -734,7 +607,7 @@ mod tests {
     fn stable_and_offline() {
         let p = Project::new();
         let path = p
-            .run(json!({}), &|url, limit| {
+            .run(json!({"version":"stable"}), &|url, limit| {
                 if url == STABLE {
                     assert_eq!(limit, 8192);
                     Ok(json!({"sha1":SHA,"version":"1.13.1"})
@@ -746,18 +619,14 @@ mod tests {
             })
             .unwrap();
         let offline = |_: &str, _| bail!("offline");
-        assert_eq!(
-            p.run(json!({"version":"stable","editorPath":"missing"}), &offline)
-                .unwrap(),
-            path
-        );
+        assert_eq!(p.run(json!({"version":"stable"}), &offline).unwrap(), path);
         assert!(p
             .run(json!({"version":"1.2.3"}), &offline)
             .unwrap_err()
             .to_string()
             .contains("offline"));
         p.file("cache/engine/stable-version", "../elsewhere");
-        assert!(p.run(json!({}), &offline).is_err());
+        assert!(p.run(json!({"version":"stable"}), &offline).is_err());
     }
     #[test]
     fn legacy_annotations() {
