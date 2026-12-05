@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.4] - 2025-10-26
 
 ### Added
-- **Automatic Defold API Download**: Extension now automatically downloads pre-packaged Defold API annotations from [astrochili/defold-annotations](https://github.com/astrochili/defold-annotations) releases
+- **Automatic Defold API Download**: Switched to downloading pre-packaged API annotations
   - Downloads `defold_api_{version}.zip` instead of full source code
   - Annotations are extracted to extension's working directory
   - Automatic cleanup of old API versions
@@ -65,8 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial release of Defold extension for Zed
 - **Automatic Defold API Annotations**:
-  - Auto-downloads [astrochili/defold-annotations](https://github.com/astrochili/defold-annotations) on first use
-  - Same approach as [VSCode Defold extension](https://github.com/astrochili/vscode-defold)
+  - Downloads Defold API annotations on first use
   - No manual setup required - works immediately!
   - Annotations cached after first download
 - **Complete Autocomplete Features**:
@@ -101,8 +100,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Enhanced README with feature highlights
 
 ### Key Technologies
-- Inspired by [astrochili/vscode-defold](https://github.com/astrochili/vscode-defold)
-- Annotations from [astrochili/defold-annotations](https://github.com/astrochili/defold-annotations)
 - Uses Lua grammar from [tree-sitter-grammars/tree-sitter-lua](https://github.com/tree-sitter-grammars/tree-sitter-lua)
 - Language server from [LuaLS/lua-language-server](https://github.com/LuaLS/lua-language-server)
 
