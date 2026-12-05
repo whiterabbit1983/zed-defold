@@ -338,11 +338,8 @@ impl<'a> Outputs<'a> {
                     return Ok(());
                 }
                 fs::remove_file(&p)?;
-                for parent in p.ancestors().skip(1).take_while(|p| *p != self.dest) {
-                    if fs::remove_dir(parent).is_err() {
-                        break;
-                    }
-                }
+                // Keep directories: Linux file watches are attached to their inodes.
+                // Recreating a directory and its files together can miss an addition.
                 Ok(())
             })();
             if let Err(e) = result {
@@ -720,7 +717,7 @@ mod tests {
         f.project("[project]\n")?;
         f.index = Index::default();
         f.ok()?;
-        assert!(!f.dest.join("shared").exists());
+        assert_eq!(f.dest.join("shared").read_dir()?.count(), 0);
         assert_eq!(f.generated("keep.lua")?, "keep");
         Ok(())
     }
