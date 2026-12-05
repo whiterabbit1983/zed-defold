@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - Unreleased
 
+- Include **Defold: Refresh Library Completions** in Zed's task picker for active Defold files. Install the optional CLI once; no global or project task configuration is needed.
+
 - Launch LuaLS directly. No native wrapper or helper download is required. Keep the 0.1.4 server ID, user libraries configured in Zed, and hint, completion, diagnostic, and `include` defaults.
 - Open the game root. WASM checks `game.project` and `.defold-zed/prepared.json` through Zed's worktree API instead of scanning the host for games, editors, or annotation paths.
 - Replace third-party engine annotations with the official stable API by default. Pin a release version or engine SHA in Zed; downloaded APIs stay in the extension work directory.

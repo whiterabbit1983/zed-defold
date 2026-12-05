@@ -30,11 +30,13 @@ Use a release version, a full engine SHA, or `stable`. The built-in downloader r
 
 ## Optional: prepare project libraries
 
+**Engine APIs only?** Skip this section. For project dependencies, the extension installs the **Defold: Refresh Library Completions** task for every game. Install the [preparation CLI](#install-the-preparation-cli) once on your machine; you do not need to copy a task into each project.
+
 ### After adding or updating a dependency
 
 1. In Defold, run **Project → Fetch Libraries** and wait for it to finish.
-2. In Zed, run **task: spawn → Defold: Refresh Library Completions** with a Defold script active (one-time CLI installation below). Alternatively, run `defold-zed-helper prepare` from the directory containing `game.project`.
-3. In Zed, open a game script and run **editor: restart language server** from the command palette. You do not need to reinstall the extension or restart Zed.
+2. Focus a `.script` in Zed. Open the command palette, type `task: spawn`, and press Enter. In the **task picker that opens**, type `Refresh` and select **Defold: Refresh Library Completions**.
+3. When the task finishes, return to the script and run **editor: restart language server** from the command palette. You do not need to reinstall the extension or restart Zed.
 
 Restarting alone does not import newly fetched libraries: the CLI reads Defold's cached archives, and LuaLS reads the prepared files. After removing a dependency, repeat steps 2 and 3. No background watcher is required.
 
@@ -46,9 +48,11 @@ GitHub releases may provide optional CLI binaries. To build and install it inste
 cargo install --locked --path native
 ```
 
-### Run preparation from Zed
+### If the task is missing or appears twice
 
-The extension includes [a language task](languages/defold/tasks.json). No global or project `tasks.json` is required. Open the directory containing `game.project`, focus a script whose language is **Defold**, run **task: spawn**, then search for **Refresh** in the task picker. The task runs only when you select it.
+- **Not listed:** Check that you are using the 0.2.0 build with the [bundled task](languages/defold/tasks.json), not 0.1.4. Open the folder containing `game.project` and check that the active file's language in the status bar is **Defold**, not Lua. Look in the task picker, not the command palette.
+- **Listed twice:** If you previously added this task yourself, open **zed: open tasks** (global) or **zed: open project tasks** (this game). Remove only the redundant task entry. Keep any custom variant you need under a different label.
+- **Listed but fails to start:** Open Zed's terminal and run `defold-zed-helper --version`. If it is not found, install the CLI or fix PATH, then reopen Zed.
 
 Make sure `defold-zed-helper` is on the PATH visible to Zed (for a Cargo installation, this usually means adding Cargo's `bin` directory to PATH). If you need a custom executable path or an explicit engine version, use **zed: open project tasks** to add a separately named copy. For example, set its `args` to `["prepare", "--version", "1.14.1"]`. The optional Bob build tasks below still require separate setup.
 
@@ -58,7 +62,7 @@ Run `defold-zed-helper prepare` from the game root, or pass the root explicitly.
 defold-zed-helper prepare [--watch] [--project PATH] [--editor-path PATH | --version VERSION]
 ```
 
-The CLI writes generated files to `.defold-zed/library` and, when needed, `.defold-zed/engine` in the game. The CLI writes a marker such as `{"schema":1,"engine":false}` to `.defold-zed/prepared.json`. For a valid marker, the extension includes the fixed `.defold-zed/library` directory. It reads no paths from the marker. With `"engine":true`, it uses the fixed `.defold-zed/engine` directory instead of the default stable API. An explicit Zed version or SHA takes precedence over that prepared engine. If you prefer live updates, you can optionally leave `prepare --watch` running in a terminal after the initial setup. A binary-only dependency needs a `.script_api` or LuaLS annotations to supply signatures. Zed does not install, launch, or supervise the CLI. For live additions, do not exclude `.defold-zed/library` in LuaLS. If you add `.defold-zed/` to the game's root `.gitignore`, LuaLS may miss newly created files. Restart the language server after the change, or set `lsp.lua-language-server.settings.Lua.workspace.useGitIgnore` to `false` for that game and configure any required exclusions in `ignoreDir`.
+The CLI writes generated files to `.defold-zed/library` and, when needed, `.defold-zed/engine` in the game. The CLI writes a marker such as `{"schema":1,"engine":false}` to `.defold-zed/prepared.json`. For a valid marker, the extension includes the fixed `.defold-zed/library` directory. It reads no paths from the marker. With `"engine":true`, it uses the fixed `.defold-zed/engine` directory instead of the default stable API. An explicit Zed version or SHA takes precedence over that prepared engine. If you prefer live updates, you can optionally leave `prepare --watch` running in a terminal after the initial setup. A binary-only dependency needs a `.script_api` or LuaLS annotations to supply signatures. The extension does not install the CLI or start it in the background. Selecting the task explicitly runs the CLI. For live additions, do not exclude `.defold-zed/library` in LuaLS. If you add `.defold-zed/` to the game's root `.gitignore`, LuaLS may miss newly created files. Restart the language server after the change, or set `lsp.lua-language-server.settings.Lua.workspace.useGitIgnore` to `false` for that game and configure any required exclusions in `ignoreDir`.
 
 ## Upgrading from 0.1.4
 
@@ -88,7 +92,7 @@ In the command palette, run `snippets: configure snippets` and select **Defold**
 
 ## Release process
 
-See the [registry release checklist](docs/registry-release.md). The [historical upgrade report](docs/upgrade-test.md) covers an earlier wrapper design, not this implementation.
+See the [registry release checklist](docs/registry-release.md) and [direct language server verification](docs/direct-server-test.md).
 
 ## License
 
