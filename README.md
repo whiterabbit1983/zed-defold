@@ -33,7 +33,7 @@ Use a release version, a full engine SHA, or `stable`. The built-in downloader r
 ### After adding or updating a dependency
 
 1. In Defold, run **Project → Fetch Libraries** and wait for it to finish.
-2. From the directory containing `game.project`, run `defold-zed-helper prepare` (one-time CLI installation below). If you normally use `--editor-path` or `--version`, keep that option when you rerun the command.
+2. In Zed, run **task: spawn → Defold: Refresh Library Completions** (one-time setup below). Alternatively, run `defold-zed-helper prepare` from the directory containing `game.project`.
 3. In Zed, open a game script and run **editor: restart language server** from the command palette. You do not need to reinstall the extension or restart Zed.
 
 Restarting alone does not import newly fetched libraries: the CLI reads Defold's cached archives, and LuaLS reads the prepared files. After removing a dependency, repeat steps 2 and 3. No background watcher is required.
@@ -45,6 +45,24 @@ GitHub releases may provide optional CLI binaries. To build and install it inste
 ```sh
 cargo install --locked --path native
 ```
+
+### Run preparation from Zed
+
+To set this up once for all your games, open the command palette and run **zed: open tasks**. Add the following task to the array. If the file already contains tasks, append the object without replacing the existing entries. For a single game, use **zed: open project tasks** instead.
+
+```json
+[
+  {
+    "label": "Defold: Refresh Library Completions",
+    "command": "defold-zed-helper",
+    "args": ["prepare"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "on_success"
+  }
+]
+```
+
+Open the game root and a script in that game, then run **task: spawn** and choose **Defold: Refresh Library Completions**. This is a task you invoke, not a program the extension starts. If Zed cannot find the executable, set `command` to its absolute path. If your game needs a prepared engine, keep the same selection in the task, for example `"args": ["prepare", "--version", "1.14.1"]` in a project-specific task.
 
 Run `defold-zed-helper prepare` from the game root, or pass the root explicitly. The command syntax is:
 
