@@ -30,7 +30,17 @@ Use a release version, a full engine SHA, or `stable`. The built-in downloader r
 
 ## Optional: prepare project libraries
 
-In Defold, run **Project → Fetch Libraries**. To make the fetched Lua modules and local or exported `.script_api` annotations available to LuaLS, run the CLI yourself. GitHub releases may provide optional CLI binaries. To build and install it instead, run this from the extension checkout with Rust and Cargo installed:
+### After adding or updating a dependency
+
+1. In Defold, run **Project → Fetch Libraries** and wait for it to finish.
+2. From the directory containing `game.project`, run `defold-zed-helper prepare` (one-time CLI installation below). If you normally use `--editor-path` or `--version`, keep that option when you rerun the command.
+3. In Zed, open a game script and run **editor: restart language server** from the command palette. You do not need to reinstall the extension or restart Zed.
+
+Restarting alone does not import newly fetched libraries: the CLI reads Defold's cached archives, and LuaLS reads the prepared files. After removing a dependency, repeat steps 2 and 3. No background watcher is required.
+
+### Install the preparation CLI
+
+GitHub releases may provide optional CLI binaries. To build and install it instead, run this from the extension checkout with Rust and Cargo installed:
 
 ```sh
 cargo install --locked --path native
@@ -42,7 +52,7 @@ Run `defold-zed-helper prepare` from the game root, or pass the root explicitly.
 defold-zed-helper prepare [--watch] [--project PATH] [--editor-path PATH | --version VERSION]
 ```
 
-The CLI writes generated files to `.defold-zed/library` and, when needed, `.defold-zed/engine` in the game. The CLI writes a marker such as `{"schema":1,"engine":false}` to `.defold-zed/prepared.json`. For a valid marker, the extension includes the fixed `.defold-zed/library` directory. It reads no paths from the marker. With `"engine":true`, it uses the fixed `.defold-zed/engine` directory instead of the default stable API. An explicit Zed version or SHA takes precedence over that prepared engine. **After the first prepare, restart the language server in Zed.** Run prepare again after fetching or removing dependencies, or leave `prepare --watch` running in a terminal. A binary-only dependency needs a `.script_api` or LuaLS annotations to supply signatures. Zed does not install, launch, or supervise the CLI. For live additions, do not exclude `.defold-zed/library` in LuaLS. If you add `.defold-zed/` to the game's root `.gitignore`, LuaLS may miss newly created files. Restart the language server after the change, or set `lsp.lua-language-server.settings.Lua.workspace.useGitIgnore` to `false` for that game and configure any required exclusions in `ignoreDir`.
+The CLI writes generated files to `.defold-zed/library` and, when needed, `.defold-zed/engine` in the game. The CLI writes a marker such as `{"schema":1,"engine":false}` to `.defold-zed/prepared.json`. For a valid marker, the extension includes the fixed `.defold-zed/library` directory. It reads no paths from the marker. With `"engine":true`, it uses the fixed `.defold-zed/engine` directory instead of the default stable API. An explicit Zed version or SHA takes precedence over that prepared engine. If you prefer live updates, you can optionally leave `prepare --watch` running in a terminal after the initial setup. A binary-only dependency needs a `.script_api` or LuaLS annotations to supply signatures. Zed does not install, launch, or supervise the CLI. For live additions, do not exclude `.defold-zed/library` in LuaLS. If you add `.defold-zed/` to the game's root `.gitignore`, LuaLS may miss newly created files. Restart the language server after the change, or set `lsp.lua-language-server.settings.Lua.workspace.useGitIgnore` to `false` for that game and configure any required exclusions in `ignoreDir`.
 
 ## Upgrading from 0.1.4
 
