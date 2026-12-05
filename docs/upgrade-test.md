@@ -1,17 +1,35 @@
-# Smoke-тест обновления Defold 0.1.4 → 0.2.0 в Zed
+# Defold 0.1.4 → 0.2.0 upgrade smoke test in Zed
 
-**Итог: переход с 0.1.4 на рабочую 0.2.0 в GUI Zed 1.31.0 подтверждён на Linux.** Профиль и кэш сохранили, пакет заменили вручную. Обновление через каталог, загрузка релизного helper и GUI на macOS/Windows не проверены. Подробности и результаты запросов из редактора — в разделе Linux.
+**Result:** On Linux, Zed 1.31.0 ran the 0.2.0 checkout after 0.1.4 in the same profile. The test preserved the cache and replaced the extension package by hand. It did **not** test a catalog update, a release helper download, or a GUI upgrade on macOS or Windows.
 
-## Что проверено на Intel macOS
+## Linux: upgrade in one Zed profile
 
-- macOS 15.7.9 (24G830), x86_64. Стабильный Zed 1.31.0 (`d62d34e`) скачан с официального сайта. DMG смонтирован только для чтения и отключён после копирования в `/private/tmp`. `codesign --verify --deep --strict` и `zed --system-specs` прошли.
-- Исходники 0.1.4 извлечены через `git archive HEAD` (`28bb2f80`). Для профиля взят опубликованный архив `https://api.zed.dev/extensions/defold/0.1.4/download` (SHA-256 `61dd3d931403b10c4dbe85f1019b0cb29b7b43909db88230a76d6a6474f11ebb`). Его манифест, `extension.wasm` и грамматика распакованы в отдельный `data/extensions/installed/defold`.
-- Бинарник временной копии приложения запущен напрямую с `--user-data-dir` и временным `.script`-файлом. Настройки помещены в `data/config/settings.json`; `HOME`, `CFFIXED_USER_HOME`, `TMPDIR` перенаправлены. Sandbox запрещал запись вне временного дерева, сетевые соединения и доступ к пользовательским службам настроек, связки ключей и LaunchServices.
-- Zed записал стартовую строку в журнал временного профиля. Затем macOS прервала процесс (`SIGABRT`): по системному журналу, `_RegisterApplication()` не получил ASN от `launchservicesd`. Ослаблять изоляцию и регистрировать копию приложения в сеансе пользователя не стали. Поэтому не проверены загрузка 0.1.4 в редакторе, замена на 0.2.0, перенос состояния и повторное открытие проекта.
+The test used official Zed 1.31.0 (`d62d34e`) on Ubuntu 24.04 x86_64, with Xvfb `:77 -nolisten tcp` and Mesa 25.2.8 software Vulkan (llvmpipe). Zed ran as a non-root user. The container had no host volumes or published ports.
 
-## Проверка 0.2.0 вне GUI
+1. **Baseline.** The official 0.1.4 archive was downloaded from the Zed API inside Linux (SHA-256 `61dd3d931403b10c4dbe85f1019b0cb29b7b43909db88230a76d6a6474f11ebb`). Zed opened `game/test.script` as Defold and started LuaLS 3.19.2 after the project was trusted. Typing `go.` showed only `init` and `self`; the test did not confirm `get_position` in 0.1.4. The library path in the LuaLS log ended in `/defold_api`, but the downloaded files were under `/tmp/defold_api` relative to the same version directory.
+2. **Replacement.** With Zed closed, only `extensions/installed/defold` was replaced. The profile, project, and `extensions/work` were kept. This build's CLI has no documented `--install-extension` option; the test did not use the store. The 0.2.0 package used the checkout's WASM (built with `--locked`, then converted with `wasm-tools component new`), manifest, and language files. The prebuilt grammar from the official package matched the same revision, `d7602301`. The Linux helper was built from the checkout and supplied on `PATH`, not downloaded from a release.
+3. **Restart.** The Zed index showed Defold 0.2.0. In the final run, a wrapper using `tee` recorded actual stdio traffic between Zed and the helper. The helper received its launch context via `DEFOLD_ZED_LAUNCH`. It started LuaLS from the existing `lua-language-server-3.19.2/bin` directory with both `--configpath=…` and the user's `--loglevel=debug` from `binary.arguments`.
+4. **Completions.** LuaLS response 9 to `textDocument/completion` included `get_position(id)`. Zed showed its signature and documentation in the menu. During the same session, a dependency was added to `game.project` with a test ZIP in `.internal/lib`. Response 86 included `live_call_271()`. After the dependency was removed from `game.project` but the ZIP was left in place, response 96 at the same position no longer included that symbol. Neither Zed nor the server restarted between requests.
 
-На отдельной копии рабочего дерева, с временными каталогами Cargo, при запрете исходящей сети во время сборки и тестов:
+SHA-256 of the tested binaries:
+
+| Binary | SHA-256 |
+| --- | --- |
+| WASM component | `db38048edd1c184cefa1f73d4abad0ca3746fe3d4cfb0ea7881152738dca1f7b` |
+| Native helper | `fe5d3d14a3e7212fb856ddce30540563b37747b2e81d29d593c64fd3dcae7f1a` |
+
+Local temporary evidence was recorded in `/private/tmp/zed-linux-smoke.881GGU/`: `014-Zed.log`, `014-LuaLS.log`, and `014-dot.png`. Its `last/` subdirectory held `Zed.log`, `index.json`, `launch.log`, `requests`, `responses`, and screenshots. The test container was removed.
+
+## Intel macOS: where the GUI test stopped
+
+- The test used macOS 15.7.9 (24G830), x86_64. Stable Zed 1.31.0 (`d62d34e`) was downloaded from the official site. The DMG was mounted read-only and unmounted after the app was copied to `/private/tmp`. Both `codesign --verify --deep --strict` and `zed --system-specs` passed.
+- The 0.1.4 sources were extracted with `git archive HEAD` (`28bb2f80`). The profile used the published archive at `https://api.zed.dev/extensions/defold/0.1.4/download` (SHA-256 `61dd3d931403b10c4dbe85f1019b0cb29b7b43909db88230a76d6a6474f11ebb`). Its manifest, `extension.wasm`, and grammar were extracted to an isolated `data/extensions/installed/defold` directory.
+- The copied app binary was started directly with `--user-data-dir` and a temporary `.script` file. Settings were placed in `data/config/settings.json`; `HOME`, `CFFIXED_USER_HOME`, and `TMPDIR` were redirected. The sandbox blocked writes outside the temporary tree, network connections, and access to the user's preferences, keychain, and LaunchServices services.
+- Zed wrote a startup line in the temporary profile log. macOS then aborted the process (`SIGABRT`): the system log showed that `_RegisterApplication()` did not receive an ASN from `launchservicesd`. The test did not weaken isolation or register the app copy in the user's session. It therefore did not verify loading 0.1.4 in the editor, replacing it with 0.2.0, carrying state forward, or reopening the project.
+
+## 0.2.0 checks outside the GUI
+
+These commands ran in a separate copy of the worktree with temporary Cargo directories. Outbound network access was blocked during the build and tests.
 
 ```sh
 cargo build --offline --locked --release --target wasm32-wasip1 -p zed-defold
@@ -20,19 +38,13 @@ LUALS_BIN=/absolute/path/to/lua-language-server \
   --include-ignored --test-threads=1
 ```
 
-В проверенном снимке манифест использует ID `lua-language-server`, а `Cargo.lock` содержит `jsonc-parser`. Сборка WASM и все 27 модульных тестов helper прошли. С реальным LuaLS 3.19.2 (darwin-x64) и локальным тестовым API прошли также `completion_and_live_removal` и `worktree_above_and_below_project_and_user_libraries`. Последний проверяет открытие каталога как выше, так и ниже корня игры. SHA-256 снимка: `src/lib.rs` начинается с `097ab6b2667f`, `native/src/main.rs` — `c31c4f6bffa2`, `native/tests/lsp.rs` — `3bd01220607e`, `Cargo.lock` — `569797927040`. Скачивание релизного helper через Zed не проверялось.
+In the tested snapshot, the manifest used `lua-language-server` as the server ID and `Cargo.lock` included `jsonc-parser`. The WASM build and all 27 helper unit tests passed. With real LuaLS 3.19.2 (darwin-x64) and a local test API, `completion_and_live_removal` and `worktree_above_and_below_project_and_user_libraries` also passed. The second test opened directories both above and below the game root. This did not test a release helper download through Zed.
 
-## Как повторить проверку GUI на macOS
+SHA-256 prefixes for the tested snapshot: `097ab6b2667f` (`src/lib.rs`), `c31c4f6bffa2` (`native/src/main.rs`), `3bd01220607e` (`native/tests/lsp.rs`), and `569797927040` (`Cargo.lock`).
 
-В одноразовой macOS VM с графической сессией установить в Zed именно 0.1.4. Открыть папку с `game.project` и `.script`, дождаться автодополнения `go.get_position`. Не удаляя профиль и кэш, обновить расширение на рабочую 0.2.0 (для неопубликованной версии предоставить собранный helper через PATH). Проверить версию в списке расширений, повторить автодополнение после перезапуска, затем проверить появление и удаление символа проектной библиотеки. Сохранить журнал Zed и версии бинарников обеих фаз.
+## How to repeat the macOS GUI check
 
-## Linux: проверка обновления в одном профиле Zed
-
-**Рабочая 0.2.0 после 0.1.4 прошла GUI smoke на Linux.** Официальный Zed 1.31.0 (`d62d34e`), Ubuntu 24.04 x86_64, Xvfb `:77 -nolisten tcp`, программный Vulkan Mesa 25.2.8 (llvmpipe). Zed работал от обычного пользователя. У контейнера не было томов хоста и опубликованных портов.
-
-1. Официальный архив 0.1.4 скачан из API Zed внутри Linux (SHA-256 `61dd3d931403b10c4dbe85f1019b0cb29b7b43909db88230a76d6a6474f11ebb`). Zed открыл `game/test.script` как Defold и после подтверждения доверия запустил LuaLS 3.19.2. На `go.` появилось меню только с `init` и `self`: `get_position` на 0.1.4 не подтверждён. Путь к библиотеке в журнале LuaLS оканчивался на `/defold_api`, а скачанные файлы лежали в `/tmp/defold_api` относительно того же каталога версии.
-2. После выхода из Zed заменён только пакет `extensions/installed/defold`. Профиль, проект и `extensions/work` сохранены. В CLI этой сборки нет документированного `--install-extension`; установка через магазин не проверялась. Для 0.2.0 использованы WASM из рабочего дерева (сборка `--locked`, затем `wasm-tools component new`), текущие манифест и языковые файлы. Готовая грамматика из официального пакета соответствует той же ревизии `d7602301`. Linux-helper собран из рабочего дерева и предоставлен через PATH, скачивание релизного helper не проверялось.
-3. После перезапуска индекс Zed показал Defold 0.2.0. В финальном прогоне оболочка с `tee` записывала реальный stdio между Zed и helper. Контекст пришёл через `DEFOLD_ZED_LAUNCH`; LuaLS запущен из прежнего `lua-language-server-3.19.2/bin` с `--configpath=…` **и** пользовательским `--loglevel=debug` из `binary.arguments`.
-4. Ответ LuaLS на `textDocument/completion` №9 содержал `get_position(id)`; Zed показал сигнатуру и документацию в меню. Во время того же сеанса добавлена зависимость в `game.project` с тестовым ZIP в `.internal/lib`: ответ №86 содержал `live_call_271()`. После удаления зависимости из `game.project` при сохранённом ZIP ответ №96 на той же позиции уже не содержал символ. Между этими запросами редактор и сервер не перезапускались.
-
-SHA-256 проверенных бинарников: WASM-компонент `db38048edd1c184cefa1f73d4abad0ca3746fe3d4cfb0ea7881152738dca1f7b`, helper `fe5d3d14a3e7212fb856ddce30540563b37747b2e81d29d593c64fd3dcae7f1a`. Локальные временные доказательства: `/private/tmp/zed-linux-smoke.881GGU/014-Zed.log`, `014-LuaLS.log`, `014-dot.png`; в подкаталоге `last/` — `Zed.log`, `index.json`, `launch.log`, `requests`, `responses` и снимки экрана. Тестовый контейнер удалён.
+1. Use a disposable macOS VM with a graphical session. Install exactly 0.1.4 in Zed. Open a folder containing `game.project` and a `.script` file. Wait for `go.get_position` completion and record whether it appears.
+2. Keep the profile and cache. Upgrade to the 0.2.0 build under test. For an unreleased checkout, put the matching locally built helper on `PATH`.
+3. Check the version in the extensions list. Restart Zed, reopen the project, and repeat the completion check. Verify that a project library symbol appears when its dependency is added and disappears when removed.
+4. Save the Zed log and binary versions for both phases. Record the installation method separately: a local replacement does not verify a catalog update.
