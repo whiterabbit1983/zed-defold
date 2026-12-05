@@ -5,6 +5,15 @@ All notable changes to the Defold extension for Zed will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - Unreleased
+
+- Retain the `lua-language-server` server ID, user libraries, and the 0.1.4 hint, snippet, `include` and diagnostics defaults. A missing helper no longer prevents plain LuaLS from starting.
+- Detect the game above or below the opened directory. Do not mix multiple nested projects into one API index.
+
+- Select the Defold API per project using editor build metadata, a release, an engine SHA, or local annotations. Cache official APIs side by side for offline use.
+- Index exported Lua modules and native extension script APIs from the current project's fetched libraries, including transitive dependencies. Refresh the LuaLS index when dependencies change.
+- Remove the third-party annotation download. The project indexer and its YAML reader now run in a compiled Rust helper; no Python runtime or pip packages are needed.
+
 ## [0.1.4] - 2025-10-26
 
 ### Added

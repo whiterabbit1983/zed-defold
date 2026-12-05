@@ -1,0 +1,72 @@
+name: Native helper
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, asset: darwin-arm64 }
+          - { os: macos-15-intel, asset: darwin-x64 }
+          - { os: ubuntu-24.04, asset: linux-x64 }
+          - { os: ubuntu-24.04-arm, asset: linux-arm64 }
+          - { os: windows-2022, asset: windows-x64.exe, ext: .exe }
+          - { os: windows-11-arm, asset: windows-arm64.exe, ext: .exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked -p defold-zed-helper
+      - name: Test completion with two engine versions and existing user settings
+        if: matrix.asset == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/luals"
+          curl --retry 3 -fsSL https://github.com/LuaLS/lua-language-server/releases/download/3.19.2/lua-language-server-3.19.2-linux-x64.tar.gz | tar xz -C "$RUNNER_TEMP/luals"
+          LUALS_BIN="$RUNNER_TEMP/luals/bin/lua-language-server" DEFOLD_VERSION=1.14.1 cargo +stable test --locked -p defold-zed-helper --test lsp -- --ignored
+      - run: cargo +stable build --release --locked -p defold-zed-helper
+      - name: Name release binary
+        shell: bash
+        run: cp target/release/defold-zed-helper${{ matrix.ext }} defold-zed-helper-${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-${{ matrix.asset }}
+          path: defold-zed-helper-${{ matrix.asset }}
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target wasm32-wasip1
+      - run: cargo +stable test --locked -p zed-defold
+      - run: cargo +stable build --locked --release --target wasm32-wasip1 -p zed-defold
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, extension]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helper-*
+          merge-multiple: true
+          path: dist
+      - name: Publish versioned helpers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^version = /{print $2}' extension.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+          cargo metadata --locked --no-deps --format-version 1 | jq -e --arg v "$version" 'all(.packages[]; .version == $v)'
+          for target in darwin-x64 darwin-arm64 linux-x64 linux-arm64 windows-x64.exe windows-arm64.exe; do
+            test -s "dist/defold-zed-helper-$target"
+          done
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/defold-zed-helper-*

@@ -1,7 +1,7 @@
 id = "defold"
 name = "Defold"
-description = "Defold game engine support with bundled API docs, Lua language server, and code snippets"
-version = "0.1.4"
+description = "Defold game engine support with version-matched engine APIs, Lua language server, and code snippets"
+version = "0.2.0"
 schema_version = 1
 authors = ["Dmitry Paramonov <asmatic075@gmail.com>"]
 repository = "https://github.com/whiterabbit1983/zed-defold"
@@ -12,5 +12,8 @@ repository = "https://github.com/tree-sitter-grammars/tree-sitter-lua"
 commit = "d76023017f7485eae629cb60d406c7a1ca0f40c9"
 
 [language_servers.lua-language-server]
-name = "Lua Language Server"
+name = "Defold Lua Language Server"
 language = "Defold"
+
+[language_servers.lua-language-server.language_ids]
+Defold = "lua"
