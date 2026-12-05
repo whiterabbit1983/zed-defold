@@ -33,7 +33,7 @@ Use a release version, a full engine SHA, or `stable`. The built-in downloader r
 ### After adding or updating a dependency
 
 1. In Defold, run **Project → Fetch Libraries** and wait for it to finish.
-2. In Zed, run **task: spawn → Defold: Refresh Library Completions** (one-time setup below). Alternatively, run `defold-zed-helper prepare` from the directory containing `game.project`.
+2. In Zed, run **task: spawn → Defold: Refresh Library Completions** with a Defold script active (one-time CLI installation below). Alternatively, run `defold-zed-helper prepare` from the directory containing `game.project`.
 3. In Zed, open a game script and run **editor: restart language server** from the command palette. You do not need to reinstall the extension or restart Zed.
 
 Restarting alone does not import newly fetched libraries: the CLI reads Defold's cached archives, and LuaLS reads the prepared files. After removing a dependency, repeat steps 2 and 3. No background watcher is required.
@@ -48,21 +48,9 @@ cargo install --locked --path native
 
 ### Run preparation from Zed
 
-To set this up once for all your games, open the command palette and run **zed: open tasks**. Add the following task to the array. If the file already contains tasks, append the object without replacing the existing entries. For a single game, use **zed: open project tasks** instead.
+The extension includes [a language task](languages/defold/tasks.json). No global or project `tasks.json` is required. Open the directory containing `game.project`, focus a script whose language is **Defold**, run **task: spawn**, then search for **Refresh** in the task picker. The task runs only when you select it.
 
-```json
-[
-  {
-    "label": "Defold: Refresh Library Completions",
-    "command": "defold-zed-helper",
-    "args": ["prepare"],
-    "cwd": "$ZED_WORKTREE_ROOT",
-    "hide": "on_success"
-  }
-]
-```
-
-Open the game root and a script in that game, then run **task: spawn** and choose **Defold: Refresh Library Completions**. This is a task you invoke, not a program the extension starts. If Zed cannot find the executable, set `command` to its absolute path. If your game needs a prepared engine, keep the same selection in the task, for example `"args": ["prepare", "--version", "1.14.1"]` in a project-specific task.
+Make sure `defold-zed-helper` is on the PATH visible to Zed (for a Cargo installation, this usually means adding Cargo's `bin` directory to PATH). If you need a custom executable path or an explicit engine version, use **zed: open project tasks** to add a separately named copy. For example, set its `args` to `["prepare", "--version", "1.14.1"]`. The optional Bob build tasks below still require separate setup.
 
 Run `defold-zed-helper prepare` from the game root, or pass the root explicitly. The command syntax is:
 

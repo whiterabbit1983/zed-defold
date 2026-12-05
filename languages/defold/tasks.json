@@ -1,0 +1,9 @@
+[
+  {
+    "label": "Defold: Refresh Library Completions",
+    "command": "defold-zed-helper",
+    "args": ["prepare"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "hide": "on_success"
+  }
+]
